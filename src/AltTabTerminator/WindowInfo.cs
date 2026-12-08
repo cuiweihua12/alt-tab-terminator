@@ -10,32 +10,51 @@ namespace AltTabTerminator
     internal sealed class WindowInfo
     {
         public IntPtr Hwnd;
+        public IntPtr Monitor;          // 归属显示器的 HMONITOR
         public string Title = "";
-        public string AppName = "";
+        public string AppName = "";     // 进程友好名（副标题）
+        public string ProcessName = ""; // 进程名（用于“同应用分组”）
         public bool IsMinimized;
         public Rectangle Rect;
+        public int GroupCount = 1;      // 同应用分组时的组内窗口数
+        public bool OnCurrentDesktop = true; // 是否位于当前虚拟桌面
 
-        // 进程友好名按 pid 缓存：同一个应用的多个窗口（如多个 Trae / 浏览器窗口）
-        // 只查一次进程模块，避免每次弹出面板都逐个 OpenProcess，造成首次卡顿。
-        private static readonly Dictionary<uint, string> _appNameCache =
-            new Dictionary<uint, string>();
+        // 进程名 / 友好名按 pid 缓存：同一应用的多个窗口只查一次，避免首次卡顿。
+        private static readonly Dictionary<uint, string> _procNameCache = new Dictionary<uint, string>();
+        private static readonly Dictionary<uint, string> _friendlyCache = new Dictionary<uint, string>();
         private const int CacheLimit = 256;
 
-        /// <summary>进程可执行文件描述名（回退进程名），作为副标题。</summary>
-        private static string FriendlyAppName(IntPtr hwnd)
+        private static string ProcName(uint pid)
         {
-            uint pid;
-            Native.GetWindowThreadProcessId(hwnd, out pid);
-            if (pid == 0)
-                return "";
-
-            lock (_appNameCache)
+            if (pid == 0) return "";
+            lock (_procNameCache)
             {
-                string cached;
-                if (_appNameCache.TryGetValue(pid, out cached))
-                    return cached;
+                string c;
+                if (_procNameCache.TryGetValue(pid, out c)) return c;
             }
+            string result = "";
+            try
+            {
+                using (var p = Process.GetProcessById((int)pid))
+                    result = p.ProcessName;
+            }
+            catch { }
+            lock (_procNameCache)
+            {
+                if (_procNameCache.Count > CacheLimit) _procNameCache.Clear();
+                _procNameCache[pid] = result;
+            }
+            return result;
+        }
 
+        private static string FriendlyName(uint pid)
+        {
+            if (pid == 0) return "";
+            lock (_friendlyCache)
+            {
+                string c;
+                if (_friendlyCache.TryGetValue(pid, out c)) return c;
+            }
             string result = "";
             try
             {
@@ -53,33 +72,33 @@ namespace AltTabTerminator
                         result = name;
                 }
             }
-            catch
+            catch { }
+            lock (_friendlyCache)
             {
-                result = "";
-            }
-
-            lock (_appNameCache)
-            {
-                if (_appNameCache.Count > CacheLimit)
-                    _appNameCache.Clear();
-                _appNameCache[pid] = result;
+                if (_friendlyCache.Count > CacheLimit) _friendlyCache.Clear();
+                _friendlyCache[pid] = result;
             }
             return result;
         }
 
         public static WindowInfo FromHandle(IntPtr hwnd)
         {
-            string title = Native.GetWindowTextOf(hwnd);
-            var info = new WindowInfo
-            {
-                Hwnd = hwnd,
-                Title = title,
-                IsMinimized = Native.IsIconic(hwnd),
-                Rect = Native.GetExtendedFrame(hwnd),
-                AppName = FriendlyAppName(hwnd)
-            };
+            var info = new WindowInfo();
+            info.Hwnd = hwnd;
+            info.Title = Native.GetWindowTextOf(hwnd);
+            info.IsMinimized = Native.IsIconic(hwnd);
+            info.Rect = Native.GetExtendedFrame(hwnd);
+
+            uint pid;
+            Native.GetWindowThreadProcessId(hwnd, out pid);
+            info.ProcessName = ProcName(pid);
+            info.AppName = FriendlyName(pid);
             if (string.IsNullOrEmpty(info.AppName))
                 info.AppName = Native.GetClassNameOf(hwnd);
+            if (string.IsNullOrEmpty(info.ProcessName))
+                info.ProcessName = info.AppName;
+
+            info.Monitor = Native.MonitorOfWindow(hwnd);
             return info;
         }
 
@@ -109,7 +128,6 @@ namespace AltTabTerminator
                 if (w <= 0 || h <= 0)
                     return null;
 
-                // 限制抓取尺寸，避免超大窗口占用过多内存
                 const int CapW = 1200;
                 const int CapH = 800;
                 if (w > CapW || h > CapH)

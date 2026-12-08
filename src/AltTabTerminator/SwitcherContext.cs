@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
@@ -7,383 +7,234 @@ using System.Windows.Forms;
 namespace AltTabTerminator
 {
     /// <summary>
-    /// 程序主体：装低级键盘钩子接管 Alt+Tab，按鼠标所在显示器筛选窗口，
-    /// 弹出缩略图面板，松开 Alt 时真正把选中窗口切到前台。
+    /// 程序主体：装键盘 / 鼠标低级钩子接管 Alt+Tab 与滚轮、点击外部事件，
+    /// 按鼠标所在屏筛选窗口并弹出面板，松开 Alt 时把选中窗口切到前台；
+    /// 兼顾托盘菜单、设置页、模式切换与提权重试。
     /// </summary>
     internal sealed class SwitcherContext : ApplicationContext
     {
-        private static SwitcherContext _inst;
-
-        private IntPtr _hook = IntPtr.Zero;
-        private Native.HookProc _hookProc;      // 保持引用，防止被 GC 回收
-        private MsgWindow _msg;
-        private ThumbnailPanel _panel;
+        private readonly AppSettings _settings;
+        private readonly MruTracker _mru = new MruTracker();
+        private readonly PanelHost _host;
+        private readonly MsgWindow _msg;
         private NotifyIcon _tray;
 
-        private readonly List<WindowInfo> _items = new List<WindowInfo>();
-        private int _sel;
-        private bool _open;
+        private IntPtr _kbdHook = IntPtr.Zero;
+        private IntPtr _mouseHook = IntPtr.Zero;
+        private Native.HookProc _kbdProc;
+        private Native.HookProc _mouseProc;
 
-        // Alt 按下时预热的窗口快照：短时间内按 Tab 直接复用，避免首次卡顿
-        private List<WindowInfo> _warm;
-        private IntPtr _warmMon;
-        private int _warmTick;
+        private bool _paused;          // 打开设置页时暂停接管
+        private bool _allMode;
+        private HotkeySpec _hotkey;
 
-        // 虚拟桌面过滤开关：默认只显示当前虚拟桌面的窗口
-        // （规范 6.3 列为可配置项，默认关，后续接入设置页）
-        private const bool ShowAllVirtualDesktops = false;
-
-        // 预热快照有效期（毫秒）：覆盖“按住 Alt 停留较久再按 Tab”的场景
-        private const int WarmValidMs = 2500;
-
-        // 激活重试（非阻塞）：UI 线程定时器补拍，替代原先的同步 Sleep
-        private System.Windows.Forms.Timer _retryTimer;
+        // 非阻塞激活重试
+        private Timer _retryTimer;
         private IntPtr _retryTarget = IntPtr.Zero;
         private int _retryStage;
         private bool _retryElevated;
+        private bool _elevNotified;
+
+        private SettingsForm _settingsForm;
 
         public SwitcherContext()
         {
-            _inst = this;
+            _settings = SettingsStore.Load();
+            _hotkey = HotkeySpec.FromStorage(_settings.ModeSwitchHotkey);
+            _allMode = _settings.StartInAllDisplays;
 
+            _host = new PanelHost(_settings, _mru);
+            _host.ActivateRequested += OnActivateRequested;
+
+            _retryTimer = new Timer();
+            _retryTimer.Interval = 40;
+            _retryTimer.Tick += RetryTick;
+
+            _msg = new MsgWindow(OnTab, OnAltUp, OnEsc, OnPrewarm, OnArrow, OnHotkey, OnEnter, OnWheel, OnMouse);
+            InstallHooks();
             BuildTray();
-
-            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm);
-            _panel = new ThumbnailPanel();
-            _panel.RowActivated += OnRowActivated;
-
-            _hookProc = HookProc;
-            _hook = Native.SetWindowsHookEx(
-                Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
-
-            if (_hook == IntPtr.Zero)
-            {
-                MessageBox.Show("键盘钩子安装失败，程序无法工作。\n请尝试以管理员身份运行。",
-                    "AltTabTerminator", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
         }
 
-        private void BuildTray()
+        // ==================== 钩子 ====================
+
+        private void InstallHooks()
         {
-            _tray = new NotifyIcon();
-            _tray.Icon = SystemIcons.Application;
-            _tray.Text = "AltTabTerminator - 同屏 Alt+Tab 切换器";
-            _tray.Visible = true;
-
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("关于 / 使用说明", null, (s, e) => ShowAbout());
-
-            // 普通权限运行时提供一键提权重启：切换高权限窗口（如提权后的任务管理器）必需
-            if (!Native.IsCurrentProcessElevated())
-            {
-                var eleItem = new ToolStripMenuItem("以管理员身份重启（切换任务管理器等）");
-                eleItem.Click += (s, e) => RestartElevated();
-                menu.Items.Add(eleItem);
-            }
-            else
-            {
-                menu.Items.Add("当前以管理员身份运行", null, (s, e) => { }).Enabled = false;
-            }
-
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("退出", null, (s, e) => ExitApp());
-            _tray.ContextMenuStrip = menu;
-            _tray.DoubleClick += (s, e) => ShowAbout();
+            IntPtr hmod = Native.GetModuleHandle(null);
+            _kbdProc = KeyboardHook;
+            _mouseProc = MouseHook;
+            _kbdHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _kbdProc, hmod, 0);
+            _mouseHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _mouseProc, hmod, 0);
         }
 
-        private void RestartElevated()
+        private IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            try
+            if (nCode >= 0 && !_paused)
             {
-                string exe = Application.ExecutablePath;
-                var psi = new System.Diagnostics.ProcessStartInfo
+                var data = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                int vk = data.vkCode;
+                int msg = wParam.ToInt32();
+                bool down = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
+                bool up = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
+                bool alt = Native.IsDown(Native.VK_MENU);
+
+                // 模式切换快捷键（仅在面板打开时生效，避免抢占系统快捷键）
+                if (down && _hotkey != null && _host.IsOpen && _hotkey.Matches(vk))
                 {
-                    FileName = exe,
-                    UseShellExecute = true,
-                    Verb = "runas"
-                };
-                System.Diagnostics.Process.Start(psi);
-            }
-            catch
-            {
-                // 用户在 UAC 点了“否”或启动失败：什么也不做，留在当前实例
-                return;
-            }
-            ExitApp();
-        }
+                    _msg.Post(MsgWindow.WM_APP_HOTKEY, 0, 0);
+                    return (IntPtr)1;
+                }
 
-        private void ShowAbout()
-        {
-            MessageBox.Show(
-                "AltTabTerminator\n\n" +
-                "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
-                "弹出的缩略图列表只包含这块屏上的窗口。\n\n" +
-                "· Shift+Alt+Tab：反向选择\n" +
-                "· 鼠标移动到某项：选中它\n" +
-                "· 鼠标点击某项：直接切换过去\n" +
-                "· 滚轮：窗口较多时上下滚动\n" +
-                "· Esc：取消\n" +
-                "· 松开 Alt：切到选中窗口",
-                "AltTabTerminator", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-
-        private void ExitApp()
-        {
-            if (_retryTimer != null)
-            {
-                _retryTimer.Stop();
-                _retryTimer.Dispose();
-                _retryTimer = null;
-            }
-            if (_hook != IntPtr.Zero)
-            {
-                Native.UnhookWindowsHookEx(_hook);
-                _hook = IntPtr.Zero;
-            }
-            if (_panel != null)
-            {
-                _panel.HidePanel();
-                _panel.Dispose();
-                _panel = null;
-            }
-            if (_msg != null)
-            {
-                _msg.DestroyHandle();
-                _msg = null;
-            }
-            if (_tray != null)
-            {
-                _tray.Visible = false;
-                _tray.Dispose();
-                _tray = null;
-            }
-            ExitThread();
-        }
-
-        // ==================== 键盘钩子 ====================
-
-        private static IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
-        {
-            try
-            {
-                if (nCode == 0 && _inst != null && _inst._msg != null)
+                // Alt+Tab 接管
+                if (vk == Native.VK_TAB && alt)
                 {
-                    int msg = (int)wParam;
-                    bool isDown = msg == Native.WM_KEYDOWN || msg == Native.WM_SYSKEYDOWN;
-                    bool isUp = msg == Native.WM_KEYUP || msg == Native.WM_SYSKEYUP;
-
-                    if (isDown || isUp)
+                    if (down)
                     {
-                        var kbd = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
-                        int vk = kbd.vkCode;
+                        bool shift = Native.IsDown(Native.VK_SHIFT);
+                        _msg.Post(MsgWindow.WM_APP_TAB, shift ? -1 : 1, 0);
+                    }
+                    return (IntPtr)1;   // 吞掉按下与抬起，屏蔽系统原生切换器
+                }
 
-                        // Alt+Tab：自己接管
-                        if (isDown && vk == Native.VK_TAB && Native.IsDown(Native.VK_MENU))
-                        {
-                            int dir = Native.IsDown(Native.VK_SHIFT) ? -1 : 1;
-                            _inst._msg.Post(MsgWindow.WM_APP_TAB, dir, 0);
-                            return new IntPtr(1);   // 吃掉，阻止系统默认 Alt+Tab
-                        }
-
-                        // Alt 单独按下：提前枚举窗口（预热），消除第一次弹出面板的延迟
-                        if (isDown && !_inst._open
-                            && (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU)
-                            && !Native.IsDown(Native.VK_TAB))
-                        {
-                            _inst._msg.Post(MsgWindow.WM_APP_PREWARM, 0, 0);
-                        }
-
-                        // Alt 松开：提交切换
-                        if (isUp && (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU))
-                        {
-                            _inst._msg.Post(MsgWindow.WM_APP_ALTUP, 0, 0);
-                        }
-
-                        // Esc：取消
-                        if (isDown && vk == Native.VK_ESCAPE && _inst._open)
-                        {
-                            _inst._msg.Post(MsgWindow.WM_APP_ESC, 0, 0);
-                            return new IntPtr(1);
-                        }
+                if (_host.IsOpen)
+                {
+                    if (down && (vk == Native.VK_LEFT || vk == Native.VK_RIGHT
+                              || vk == Native.VK_UP || vk == Native.VK_DOWN))
+                    {
+                        _msg.Post(MsgWindow.WM_APP_ARROW, vk, 0);
+                        return (IntPtr)1;
+                    }
+                    if (down && vk == Native.VK_ESCAPE)
+                    {
+                        _msg.Post(MsgWindow.WM_APP_ESC, 0, 0);
+                        return (IntPtr)1;
+                    }
+                    if (down && vk == Native.VK_RETURN)
+                    {
+                        _msg.Post(MsgWindow.WM_APP_ENTER, 0, 0);
+                        return (IntPtr)1;
                     }
                 }
-            }
-            catch
-            {
-                // 钩子回调绝不抛异常
-            }
 
-            return Native.CallNextHookEx(
-                _inst != null ? _inst._hook : IntPtr.Zero, nCode, wParam, lParam);
-        }
-
-        // ==================== 面板逻辑 ====================
-
-        private void OnPrewarm()
-        {
-            if (_open)
-                return;
-            try
-            {
-                var pt = Native.GetCursorPoint();
-                var p = new Native.POINT { X = pt.X, Y = pt.Y };
-                IntPtr mon = Native.MonitorFromPoint(p, Native.MONITOR_DEFAULTTONEAREST);
-
-                var list = new List<WindowInfo>();
-                var exclude = new[]
+                if (up && (vk == Native.VK_LMENU || vk == Native.VK_RMENU || vk == Native.VK_MENU))
                 {
-                    _panel != null ? _panel.Handle : IntPtr.Zero,
-                    _msg != null ? _msg.Handle : IntPtr.Zero
-                };
-                WindowEnumerator.Collect(mon, list, exclude, ShowAllVirtualDesktops);
+                    if (_host.IsOpen)
+                        _msg.Post(MsgWindow.WM_APP_ALTUP, 0, 0);
+                }
 
-                _warm = list;
-                _warmMon = mon;
-                _warmTick = Environment.TickCount;
+                if (down && !_host.IsOpen
+                    && (vk == Native.VK_LMENU || vk == Native.VK_RMENU || vk == Native.VK_MENU))
+                {
+                    _msg.Post(MsgWindow.WM_APP_PREWARM, 0, 0);
+                }
             }
-            catch { }
+            return Native.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
+
+        private IntPtr MouseHook(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && !_paused)
+            {
+                int msg = wParam.ToInt32();
+                var data = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+
+                if (msg == Native.WM_LBUTTONDOWN || msg == Native.WM_LBUTTONUP)
+                {
+                    _msg.Post(msg == Native.WM_LBUTTONDOWN ? MsgWindow.WM_APP_LDOWN : MsgWindow.WM_APP_LUP,
+                        data.pt.X, data.pt.Y);
+                }
+                else if (msg == Native.WM_MOUSEWHEEL && _host.IsOpen)
+                {
+                    int delta = (short)((data.mouseData >> 16) & 0xFFFF);
+                    _msg.Post(MsgWindow.WM_APP_WHEEL, delta, 0);
+                    return (IntPtr)1;   // 吞掉滚轮，避免底层窗口跟着滚
+                }
+            }
+            return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        // ==================== 钩子事件 ====================
 
         private void OnTab(int dir)
         {
-            if (!_open)
-                OpenPanel(dir);
+            if (_host.IsOpen)
+                _host.Next(dir);
             else
-                MoveSelection(dir);
-        }
-
-        private void OpenPanel(int dir)
-        {
-            var cursor = Native.GetCursorPoint();
-            var pt = new Native.POINT { X = cursor.X, Y = cursor.Y };
-            IntPtr mon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
-
-            // 优先复用 Alt 按下时预热好的同屏快照（WarmValidMs 内），否则现场枚举
-            bool useWarm = _warm != null && _warmMon == mon
-                && Environment.TickCount - _warmTick < WarmValidMs;
-
-            _items.Clear();
-            if (useWarm)
-            {
-                // 过滤掉快照生成后已关闭的窗口句柄
-                foreach (var w in _warm)
-                {
-                    if (Native.IsWindow(w.Hwnd))
-                        _items.Add(w);
-                }
-                _warm = null;
-            }
-            else
-            {
-                var exclude = new[]
-                {
-                    _panel != null ? _panel.Handle : IntPtr.Zero,
-                    _msg != null ? _msg.Handle : IntPtr.Zero
-                };
-                WindowEnumerator.Collect(mon, _items, exclude, ShowAllVirtualDesktops);
-            }
-
-            if (_items.Count == 0)
-                return;
-
-            IntPtr fg = Native.GetForegroundWindow();
-            int idx = _items.FindIndex(w => w.Hwnd == fg);
-
-            if (dir < 0)
-                _sel = idx >= 0 ? (idx - 1 + _items.Count) % _items.Count : _items.Count - 1;
-            else
-                _sel = idx >= 0 ? (idx + 1) % _items.Count : 0;
-
-            var work = Native.GetMonitorRect(mon, true);
-            _panel.ShowList(_items, _sel, work, mon);
-            _open = true;
-        }
-
-        private void MoveSelection(int dir)
-        {
-            int n = _items.Count;
-            if (n == 0 || _panel == null)
-                return;
-            _sel = ((_sel + dir) % n + n) % n;
-            _panel.SelectIndex(_sel);
+                _host.Open(dir > 0, _allMode);
         }
 
         private void OnAltUp()
         {
-            if (!_open)
-                return;
-            _open = false;
+            if (_host.IsOpen)
+                _host.Commit();
+        }
 
-            var items = _items;
-            int sel = _sel;
+        private void OnEsc()
+        {
+            if (_host.IsOpen)
+                _host.Cancel();
+        }
 
-            if (_panel != null)
-                _panel.HidePanel();
+        private void OnEnter()
+        {
+            if (_host.IsOpen)
+                _host.Commit();
+        }
 
-            if (sel >= 0 && sel < items.Count)
+        private void OnArrow(int vk)
+        {
+            if (_host.IsOpen)
+                _host.MoveArrow(vk);
+        }
+
+        private void OnHotkey()
+        {
+            if (_host.IsOpen)
             {
-                IntPtr tgt = items[sel].Hwnd;
-                IntPtr fg = Native.GetForegroundWindow();
-                // 让原窗口退出 Alt 菜单高亮，避免残留
-                if (fg != IntPtr.Zero && fg != tgt)
-                    Native.PostMessage(fg, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-                BeginActivate(tgt);
+                _host.ToggleAllMode();
+                _allMode = _host.AllMode;
             }
-
-            _warm = null;
-            _items.Clear();
         }
 
-        private void OnEscape()
+        private void OnWheel(int delta)
         {
-            if (!_open)
+            if (!_host.IsOpen)
                 return;
-            _open = false;
-            if (_panel != null)
-                _panel.HidePanel();
-            _warm = null;
-            _items.Clear();
+            Native.POINT p;
+            if (Native.GetCursorPos(out p))
+                _host.HandleWheel(new Point(p.X, p.Y), delta);
         }
 
-        private void OnRowActivated(IntPtr hwnd)
+        private void OnMouse(int x, int y)
         {
-            if (!_open)
+            if (!_host.IsOpen)
                 return;
-            _open = false;
-            if (_panel != null)
-                _panel.HidePanel();
-            _warm = null;
-            _items.Clear();
-
-            BeginActivate(hwnd);
+            _host.HandleOutsideClick(new Point(x, y));
         }
 
-        // ==================== 激活窗口（非阻塞重试） ====================
-
-        private void BeginActivate(IntPtr hwnd)
+        private void OnPrewarm()
         {
-            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd))
-                return;
+            // 预留：目前无需额外预热动作，保留消息通道以便后续扩展
+        }
+
+        // ==================== 激活 ====================
+
+        private void OnActivateRequested(IntPtr hwnd)
+        {
+            _mru.Track(hwnd);
 
             bool elevated;
             if (Native.ActivateWindowOnce(hwnd, out elevated))
-                return;
-
-            // 第一次没成功（时序竞争 / 前台锁定），交给 UI 线程定时器补两拍。
-            // 不再同步 Sleep，避免阻塞消息泵导致连续快速切换卡顿。
-            _retryTarget = hwnd;
-            _retryElevated = elevated;
-            _retryStage = 0;
-            if (_retryTimer == null)
             {
-                _retryTimer = new System.Windows.Forms.Timer();
-                _retryTimer.Interval = 40;
-                _retryTimer.Tick += OnRetryTick;
+                _retryTarget = IntPtr.Zero;
+                return;
             }
+            _retryTarget = hwnd;
+            _retryStage = 0;
+            _retryElevated = elevated;
             _retryTimer.Start();
         }
 
-        private void OnRetryTick(object sender, EventArgs e)
+        private void RetryTick(object sender, EventArgs e)
         {
             _retryTimer.Stop();
             if (_retryTarget == IntPtr.Zero)
@@ -399,19 +250,15 @@ namespace AltTabTerminator
                 _retryStage = 1;
                 bool elevated;
                 Native.ActivateWindowOnce(_retryTarget, out elevated);
-                _retryTimer.Start();   // 再给一拍机会
+                _retryElevated = _retryElevated || elevated;
+                _retryTimer.Start();
                 return;
             }
 
-            // 最后一拍：强制兜底；仍失败且目标是高权限窗口时提示提权
             if (!Native.ForceActivate(_retryTarget) && _retryElevated)
                 NotifyNeedsElevation();
             _retryTarget = IntPtr.Zero;
         }
-
-        // 高权限窗口（如点过“显示所有进程”的任务管理器）激活失败时，
-        // 用托盘气泡提示一次，避免反复弹消息框打断切换。
-        private bool _elevNotified;
 
         private void NotifyNeedsElevation()
         {
@@ -425,6 +272,158 @@ namespace AltTabTerminator
                 _tray.ShowBalloonTip(5000);
             }
             catch { }
+        }
+
+        // ==================== 托盘 ====================
+
+        private void BuildTray()
+        {
+            _tray = new NotifyIcon();
+            _tray.Icon = SystemIcons.Application;
+            _tray.Text = "同屏 Alt+Tab 切换器";
+            _tray.Visible = true;
+            _tray.DoubleClick += delegate { OpenSettings(); };
+            RefreshTrayMenu();
+        }
+
+        private void RefreshTrayMenu()
+        {
+            var menu = new ContextMenuStrip();
+
+            var miMode = new ToolStripMenuItem("全屏全显模式（Alt+` 切换）");
+            miMode.Checked = _settings.StartInAllDisplays;
+            miMode.CheckOnClick = false;
+            miMode.Click += delegate
+            {
+                _settings.StartInAllDisplays = !_settings.StartInAllDisplays;
+                _allMode = _settings.StartInAllDisplays;
+                SettingsStore.Save(_settings);
+                RefreshTrayMenu();
+            };
+            menu.Items.Add(miMode);
+
+            var miMin = new ToolStripMenuItem("显示最小化窗口");
+            miMin.Checked = _settings.ShowMinimized;
+            miMin.Click += delegate
+            {
+                _settings.ShowMinimized = !_settings.ShowMinimized;
+                SettingsStore.Save(_settings);
+                _host.Rebuild();
+                RefreshTrayMenu();
+            };
+            menu.Items.Add(miMin);
+
+            var miDesk = new ToolStripMenuItem("显示其他虚拟桌面窗口");
+            miDesk.Checked = _settings.ShowAllVirtualDesktops;
+            miDesk.Click += delegate
+            {
+                _settings.ShowAllVirtualDesktops = !_settings.ShowAllVirtualDesktops;
+                SettingsStore.Save(_settings);
+                _host.Rebuild();
+                RefreshTrayMenu();
+            };
+            menu.Items.Add(miDesk);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            var miSet = new ToolStripMenuItem("设置…");
+            miSet.Click += delegate { OpenSettings(); };
+            menu.Items.Add(miSet);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            var miHelp = new ToolStripMenuItem("使用说明 / 关于");
+            miHelp.Click += ShowAbout;
+            menu.Items.Add(miHelp);
+
+            var miElev = new ToolStripMenuItem("以管理员身份重启");
+            miElev.Click += RestartElevated;
+            menu.Items.Add(miElev);
+
+            menu.Items.Add(new ToolStripSeparator());
+
+            var miExit = new ToolStripMenuItem("退出");
+            miExit.Click += delegate { ExitThread(); };
+            menu.Items.Add(miExit);
+
+            _tray.ContextMenuStrip = menu;
+        }
+
+        private void OpenSettings()
+        {
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.Activate();
+                return;
+            }
+            _settingsForm = new SettingsForm(_settings, OnSettingsChanged, OnSettingsVisibility);
+            _settingsForm.Show();
+            _settingsForm.Activate();
+        }
+
+        private void OnSettingsVisibility(bool visible)
+        {
+            _paused = visible;
+            if (!visible && _settingsForm != null && _settingsForm.IsDisposed)
+                _settingsForm = null;
+        }
+
+        private void OnSettingsChanged()
+        {
+            _hotkey = HotkeySpec.FromStorage(_settings.ModeSwitchHotkey);
+            if (!_host.IsOpen)
+                _allMode = _settings.StartInAllDisplays;
+            _host.Rebuild();
+            RefreshTrayMenu();
+        }
+
+        private void ShowAbout(object sender, EventArgs e)
+        {
+            MessageBox.Show(
+                "同屏 Alt+Tab 缩略图切换器\n\n" +
+                "· 鼠标放到目标屏，按住 Alt 再按 Tab：只列这块屏的窗口\n" +
+                "· 松开 Alt 切换；Shift+Alt+Tab 反向\n" +
+                "· 方向键在当前屏内移动；Alt+` 切换全屏全显模式\n" +
+                "· 鼠标悬停或点击卡片切换；点卡片右上角 × 关闭该窗口\n" +
+                "· 点击面板之外、或按 Esc 取消\n\n" +
+                "早期版本遗留：本程序未签名，SmartScreen 提示时选“仍要运行”。",
+                "同屏 Alt+Tab 切换器",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        private void RestartElevated(object sender, EventArgs e)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo();
+                psi.FileName = Application.ExecutablePath;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                Process.Start(psi);
+                ExitThread();
+            }
+            catch
+            {
+                // 用户取消 UAC 或提权失败：保持原进程
+            }
+        }
+
+        // ==================== 释放 ====================
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_kbdHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_kbdHook);
+                if (_mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_mouseHook);
+                _kbdHook = _mouseHook = IntPtr.Zero;
+
+                if (_retryTimer != null) { _retryTimer.Stop(); _retryTimer.Dispose(); }
+                if (_host != null) _host.Dispose();
+                if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }
+                if (_msg != null) _msg.ReleaseHandle();
+            }
+            base.Dispose(disposing);
         }
     }
 }

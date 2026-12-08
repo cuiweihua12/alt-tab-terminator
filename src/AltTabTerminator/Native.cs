@@ -64,6 +64,7 @@ namespace AltTabTerminator
         public static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
 
@@ -611,5 +612,118 @@ namespace AltTabTerminator
 
             return GetForegroundWindow() == hwnd;
         }
+
+        // ==================== 枚举显示器 ====================
+
+        public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+        public const uint MONITORINFOF_PRIMARY = 0x1;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct MONITORINFOEX
+        {
+            public int cbSize;
+            public RECT rcMonitor;
+            public RECT rcWork;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+        public static extern bool GetMonitorInfoEx(IntPtr hMonitor, ref MONITORINFOEX lpmi);
+
+        // ==================== 半透明 / 亚克力 ====================
+
+        public const int WS_EX_LAYERED = 0x00080000;
+        public const int LWA_ALPHA = 0x00000002;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, int crKey, byte bAlpha, int dwFlags);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AccentPolicy
+        {
+            public int AccentState;
+            public int AccentFlags;
+            public int GradientColor;
+            public int AnimationId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowCompositionAttributeData
+        {
+            public int Attribute;
+            public IntPtr Data;
+            public int Size;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+        /// <summary>启用亚克力壁纸模糊（Win10 1803+）。gradientColor 为 AABBGGRR。</summary>
+        public static void EnableAcrylic(IntPtr hwnd, int gradientColor)
+        {
+            try
+            {
+                var accent = new AccentPolicy
+                {
+                    AccentState = 4,      // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                    AccentFlags = 2,
+                    GradientColor = gradientColor,
+                    AnimationId = 0
+                };
+                int size = Marshal.SizeOf(accent);
+                IntPtr ptr = Marshal.AllocHGlobal(size);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    var data = new WindowCompositionAttributeData { Attribute = 19, Data = ptr, Size = size };
+                    SetWindowCompositionAttribute(hwnd, ref data);
+                }
+                finally { Marshal.FreeHGlobal(ptr); }
+            }
+            catch { }
+        }
+
+        // ==================== 鼠标钩子 ====================
+
+        public const int WH_MOUSE_LL = 14;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_MOUSEWHEEL = 0x020A;
+        public const int WM_CLOSE = 0x0010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public int mouseData;
+            public int flags;
+            public int time;
+            public IntPtr dwExtraInfo;
+        }
+
+        // ==================== 虚拟键补充 ====================
+
+        public const int VK_OEM_3 = 0xC0;
+        public const int VK_BACK = 0x08;
+        public const int VK_RETURN = 0x0D;
+        public const int VK_SPACE = 0x20;
+        public const int VK_HOME = 0x24;
+        public const int VK_END = 0x23;
+        public const int VK_LEFT = 0x25;
+        public const int VK_UP = 0x26;
+        public const int VK_RIGHT = 0x27;
+        public const int VK_DOWN = 0x28;
+        public const int VK_DELETE = 0x2E;
+        public const int VK_INSERT = 0x2D;
+        public const int VK_CONTROL = 0x11;
+        public const int VK_LCONTROL = 0xA2;
+        public const int VK_RCONTROL = 0xA3;
+        public const int VK_LWIN = 0x5B;
+        public const int VK_RWIN = 0x5C;
     }
 }

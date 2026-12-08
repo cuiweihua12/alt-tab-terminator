@@ -13,6 +13,8 @@
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 可执行文件图标：仓库根 assets/icons 下的多尺寸 ico（16/24/32/48/64/128/256） -->
+    <ApplicationIcon>$(MSBuildThisFileDirectory)../../assets/icons/alt-tab-terminator.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>

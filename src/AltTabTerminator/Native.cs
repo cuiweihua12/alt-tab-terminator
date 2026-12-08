@@ -334,8 +334,9 @@ namespace AltTabTerminator
             return (GetAsyncKeyState(vk) & 0x8000) != 0;
         }
 
-        /// <summary>取窗口图标（不销毁原始句柄）。</summary>
-        public static Icon GetWindowIcon(IntPtr hwnd)
+        /// <summary>取窗口图标的位图副本。先 CopyIcon 复制句柄再托管包装，绝不持有原始句柄，
+        /// 避免托管 Icon 终结时销毁属于别的进程 / 类共享的 HICON。</summary>
+        public static Bitmap GetWindowIconBitmap(IntPtr hwnd)
         {
             try
             {
@@ -344,12 +345,25 @@ namespace AltTabTerminator
                 if (h == IntPtr.Zero) h = SendMessage(hwnd, WM_GETICON, new IntPtr(ICON_SMALL), IntPtr.Zero);
                 if (h == IntPtr.Zero) h = GetClassLongPtr(hwnd, GCLP_HICONSM);
                 if (h == IntPtr.Zero) h = GetClassLongPtr(hwnd, GCLP_HICON);
-                if (h != IntPtr.Zero)
-                    return Icon.FromHandle(h);
+                if (h == IntPtr.Zero)
+                    return null;
+
+                // 复制一份句柄：交给 Icon 托管，Dispose 时销毁的是副本，原始句柄不受影响。
+                IntPtr copy = CopyIcon(h);
+                if (copy == IntPtr.Zero)
+                    return null;
+                using (var ic = Icon.FromHandle(copy))
+                    return ic.ToBitmap();
             }
             catch { }
             return null;
         }
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr CopyIcon(IntPtr hIcon);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool DestroyIcon(IntPtr hIcon);
 
         public static Point GetCursorPoint()
         {
@@ -725,5 +739,8 @@ namespace AltTabTerminator
         public const int VK_RCONTROL = 0xA3;
         public const int VK_LWIN = 0x5B;
         public const int VK_RWIN = 0x5C;
+        public const int VK_LBUTTON = 0x01;
+        public const int VK_RBUTTON = 0x02;
+        public const int VK_MBUTTON = 0x04;
     }
 }

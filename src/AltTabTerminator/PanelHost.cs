@@ -265,6 +265,21 @@ namespace AltTabTerminator
             _items.AddRange(list);
         }
 
+        /// <summary>后台线程预热一次枚举：让进程名 / 友好名缓存变热，降低首次弹出顿挫。
+        /// 结果丢弃，只求把跨进程查询的缓存填好。</summary>
+        public void Prewarm()
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    var tmp = new List<WindowInfo>();
+                    WindowEnumerator.CollectAll(tmp, _noExclude, _settings.ShowMinimized, true);
+                }
+                catch { }
+            });
+        }
+
         // —— 面板打开期间定期重扫，窗口增减时刷新卡片列表（规范 4.3）——
 
         private void StartLive()
@@ -272,7 +287,7 @@ namespace AltTabTerminator
             if (_liveTimer == null)
             {
                 _liveTimer = new Timer();
-                _liveTimer.Interval = 250;
+                _liveTimer.Interval = 1200;   // 面板打开期间的重扫间隔；越短越吃 UI 线程，1.2s 已足够“窗口增减即时刷新”
                 _liveTimer.Tick += LiveTick;
             }
             _liveTimer.Start();

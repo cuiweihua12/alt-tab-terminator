@@ -20,9 +20,12 @@ namespace AltTabTerminator
         private NotifyIcon _tray;
 
         private IntPtr _kbdHook = IntPtr.Zero;
-        private IntPtr _mouseHook = IntPtr.Zero;
         private Native.HookProc _kbdProc;
-        private Native.HookProc _mouseProc;
+
+        // 外部点击关闭：用 120ms 轻量轮询替代全局低级鼠标钩子。
+        // 低级鼠标钩子会把整机鼠标输入都串到本进程 UI 线程上，UI 一忙整机鼠标就卡。
+        private Timer _outsideTimer;
+        private bool _lBtnWasDown;
 
         private bool _paused;          // 打开设置页时暂停接管
         private bool _allMode;
@@ -50,7 +53,14 @@ namespace AltTabTerminator
             _retryTimer.Interval = 40;
             _retryTimer.Tick += RetryTick;
 
-            _msg = new MsgWindow(OnTab, OnAltUp, OnEsc, OnPrewarm, OnArrow, OnHotkey, OnEnter, OnWheel, OnMouse);
+            // 外部点击关闭：常驻 120ms 轮询，每次只做两次极轻的 API 调用（读按键状态 + 取光标），
+            // 不占用钩子链；面板没打开时几乎零成本。
+            _outsideTimer = new Timer();
+            _outsideTimer.Interval = 120;
+            _outsideTimer.Tick += OutsideTick;
+            _outsideTimer.Start();
+
+            _msg = new MsgWindow(OnTab, OnAltUp, OnEsc, OnPrewarm, OnArrow, OnHotkey, OnEnter, OnWheel, null);
             InstallHooks();
             BuildTray();
         }
@@ -61,9 +71,7 @@ namespace AltTabTerminator
         {
             IntPtr hmod = Native.GetModuleHandle(null);
             _kbdProc = KeyboardHook;
-            _mouseProc = MouseHook;
             _kbdHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _kbdProc, hmod, 0);
-            _mouseHook = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, _mouseProc, hmod, 0);
         }
 
         private IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
@@ -149,7 +157,7 @@ namespace AltTabTerminator
                     return (IntPtr)1;   // 吞掉滚轮，避免底层窗口跟着滚
                 }
             }
-            return Native.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+            return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
         }
 
         // ==================== 钩子事件 ====================
@@ -213,7 +221,26 @@ namespace AltTabTerminator
 
         private void OnPrewarm()
         {
-            // 预留：目前无需额外预热动作，保留消息通道以便后续扩展
+            // 按 Alt、还没按 Tab 的间隙：后台预热窗口枚举，降低首次弹出顿挫。
+            _host.Prewarm();
+        }
+
+        /// <summary>面板打开期间的轻量轮询：检测“面板外左键按下”用于关闭面板。</summary>
+        private void OutsideTick(object sender, EventArgs e)
+        {
+            if (!_host.IsOpen)
+            {
+                _lBtnWasDown = false;
+                return;
+            }
+            bool down = Native.IsDown(Native.VK_LBUTTON);
+            if (down && !_lBtnWasDown)
+            {
+                Native.POINT cp;
+                if (Native.GetCursorPos(out cp))
+                    _host.HandleOutsideClick(new System.Drawing.Point(cp.X, cp.Y));
+            }
+            _lBtnWasDown = down;
         }
 
         // ==================== 激活 ====================
@@ -279,7 +306,9 @@ namespace AltTabTerminator
         private void BuildTray()
         {
             _tray = new NotifyIcon();
-            _tray.Icon = SystemIcons.Application;
+            Icon appIcon = null;
+            try { appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+            _tray.Icon = appIcon != null ? appIcon : SystemIcons.Application;
             _tray.Text = "同屏 Alt+Tab 切换器";
             _tray.Visible = true;
             _tray.DoubleClick += delegate { OpenSettings(); };
@@ -415,9 +444,9 @@ namespace AltTabTerminator
             if (disposing)
             {
                 if (_kbdHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_kbdHook);
-                if (_mouseHook != IntPtr.Zero) Native.UnhookWindowsHookEx(_mouseHook);
-                _kbdHook = _mouseHook = IntPtr.Zero;
+                _kbdHook = IntPtr.Zero;
 
+                if (_outsideTimer != null) { _outsideTimer.Stop(); _outsideTimer.Tick -= OutsideTick; _outsideTimer.Dispose(); }
                 if (_retryTimer != null) { _retryTimer.Stop(); _retryTimer.Dispose(); }
                 if (_host != null) _host.Dispose();
                 if (_tray != null) { _tray.Visible = false; _tray.Dispose(); }

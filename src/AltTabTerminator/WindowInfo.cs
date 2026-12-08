@@ -55,30 +55,70 @@ namespace AltTabTerminator
                 string c;
                 if (_friendlyCache.TryGetValue(pid, out c)) return c;
             }
-            string result = "";
-            try
+            // 未命中：先返回很快的进程名，同时把跨进程读 FileVersionInfo 的重活排给后台线程，
+            // 避免在 UI 线程（枚举发生在它上面）跨进程读版本信息造成首次弹出卡顿。
+            string fast = ProcName(pid);
+            QueueFriendlyFill(pid);
+            return fast;
+        }
+
+        // —— 友好名后台补全：一次性读 FileVersionInfo，回填缓存供下次刷新使用 ——
+        private static readonly object _fillGate = new object();
+        private static readonly HashSet<uint> _fillQueue = new HashSet<uint>();
+        private static bool _fillRunning;
+
+        private static void QueueFriendlyFill(uint pid)
+        {
+            lock (_fillGate)
             {
-                using (var p = Process.GetProcessById((int)pid))
+                if (_fillQueue.Count > CacheLimit * 2)
+                    return;                    // 队列过长则放弃，避免后台线程越积越多
+                if (!_fillQueue.Add(pid))
+                    return;                    // 已在队列中
+                if (_fillRunning)
+                    return;                    // 已有后台任务在处理
+                _fillRunning = true;
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                while (true)
                 {
-                    string name = p.ProcessName;
+                    uint p;
+                    lock (_fillGate)
+                    {
+                        if (_fillQueue.Count == 0)
+                        {
+                            _fillRunning = false;
+                            return;
+                        }
+                        var en = _fillQueue.GetEnumerator();
+                        en.MoveNext();
+                        p = en.Current;
+                        _fillQueue.Remove(p);
+                    }
                     try
                     {
-                        var fi = p.MainModule != null ? p.MainModule.FileVersionInfo : null;
-                        if (fi != null && !string.IsNullOrEmpty(fi.FileDescription))
-                            result = fi.FileDescription;
+                        string name;
+                        using (var proc = Process.GetProcessById((int)p))
+                        {
+                            name = proc.ProcessName;
+                            try
+                            {
+                                var fi = proc.MainModule != null ? proc.MainModule.FileVersionInfo : null;
+                                if (fi != null && !string.IsNullOrEmpty(fi.FileDescription))
+                                    name = fi.FileDescription;
+                            }
+                            catch { }
+                        }
+                        lock (_friendlyCache)
+                        {
+                            if (_friendlyCache.Count > CacheLimit) _friendlyCache.Clear();
+                            _friendlyCache[p] = name;
+                        }
                     }
                     catch { }
-                    if (string.IsNullOrEmpty(result))
-                        result = name;
                 }
-            }
-            catch { }
-            lock (_friendlyCache)
-            {
-                if (_friendlyCache.Count > CacheLimit) _friendlyCache.Clear();
-                _friendlyCache[pid] = result;
-            }
-            return result;
+            });
         }
 
         public static WindowInfo FromHandle(IntPtr hwnd)

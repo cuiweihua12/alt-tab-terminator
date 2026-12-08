@@ -122,7 +122,10 @@ namespace AltTabTerminator
             var h = Handle;                        // 强制创建句柄
             ApplyWindowRect(_finalRect, false);
             ApplyBackdrop();
-            UpdateThumbnails();
+            // 入场动画期间面板尺寸在变，实时缩略图先不注册（动画结束再一次性注册），
+            // 避免动画期间反复重设 DWM 属性造成卡顿。
+            if (!_settings.Animations)
+                UpdateThumbnails();
             Show();
             PlayEnterAnimation();
         }
@@ -173,7 +176,7 @@ namespace AltTabTerminator
             _selected = hwnd;
             if (animate && _settings.Animations)
             {
-                _selAnimTicks = 8;
+                _selAnimTicks = 6;
                 StartAnimTimer();
             }
             EnsureSelectionVisible();
@@ -428,7 +431,6 @@ namespace AltTabTerminator
                 double t = Math.Min(1.0, (double)_animStep / _animTotal);
                 double eased = 1 - Math.Pow(1 - t, 3); // EaseOutCubic
                 ApplyWindowRect(AnimRect(eased), false);
-                UpdateThumbnails();
                 if (t >= 1.0)
                 {
                     int mode = _animMode;
@@ -442,6 +444,8 @@ namespace AltTabTerminator
                     else
                     {
                         ApplyWindowRect(_finalRect, false);
+                        UpdateThumbnails();   // 入场结束：一次性注册实时缩略图
+                        Invalidate();
                     }
                 }
                 return;
@@ -509,6 +513,11 @@ namespace AltTabTerminator
         {
             if (!IsHandleCreated)
                 return;
+
+            // 半透明 / 亚克力面板是分层窗口，与 DWM 实时缩略图不兼容（缩略图不会显示，
+            // 且分层 + GDI 合成本身很慢）。这两种模式下统一改用静态快照 / 图标占位。
+            bool liveThumbAllowed = _settings.BackMode == PanelBackMode.Opaque;
+
             for (int i = 0; i < _items.Count; i++)
             {
                 var it = _items[i];
@@ -516,7 +525,7 @@ namespace AltTabTerminator
                 var area = ThumbArea(card);
                 var tr = FitTarget(it, area);
 
-                if (it.IsMinimized)
+                if (it.IsMinimized || !liveThumbAllowed)
                 {
                     IntPtr old;
                     if (_thumbs.TryGetValue(it.Hwnd, out old))
@@ -792,10 +801,9 @@ namespace AltTabTerminator
                 return b;
             try
             {
-                var ic = Native.GetWindowIcon(hwnd);
-                if (ic != null)
+                b = Native.GetWindowIconBitmap(hwnd);
+                if (b != null)
                 {
-                    b = ic.ToBitmap();
                     _icons[hwnd] = b;
                     return b;
                 }
@@ -1045,7 +1053,7 @@ namespace AltTabTerminator
                         }
                         break;
                     default:
-                        Native.SetLayeredWindowAttributes(Handle, 0, 255, Native.LWA_ALPHA);
+                        // 不透明：不加任何分层属性，保证 DWM 实时缩略图可正常渲染。
                         break;
                 }
             }

@@ -25,19 +25,26 @@ namespace AltTabTerminator
         private static bool _showAllVirtualDesktops;
         private static bool _showMinimized;
 
+        // 枚举使用静态字段：加锁防止 UI 线程与后台预热线程并发调用时互相串数据。
+        private static readonly object _gate = new object();
+
         public static void CollectAll(List<WindowInfo> outList, IntPtr[] exclude,
             bool showMinimized, bool showAllVirtualDesktops)
         {
-            _list = outList;
-            _exclude = exclude ?? new IntPtr[0];
-            _showAllVirtualDesktops = showAllVirtualDesktops;
-            _showMinimized = showMinimized;
-            _myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+            lock (_gate)
+            {
+                _list = outList;
+                _exclude = exclude ?? new IntPtr[0];
+                _showAllVirtualDesktops = showAllVirtualDesktops;
+                _showMinimized = showMinimized;
+                if (_myPid == 0)
+                    _myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
 
-            if (_proc == null)
-                _proc = Callback;
+                if (_proc == null)
+                    _proc = Callback;
 
-            Native.EnumWindows(_proc, IntPtr.Zero);
+                Native.EnumWindows(_proc, IntPtr.Zero);
+            }
         }
 
         private static bool Callback(IntPtr hwnd, IntPtr lParam)

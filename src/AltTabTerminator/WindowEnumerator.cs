@@ -31,6 +31,20 @@ namespace AltTabTerminator
             IntPtr[] exclude, bool showAllVirtualDesktops)
         {
             _targetMonitor = targetMonitor;
+            Run(outList, exclude, showAllVirtualDesktops);
+        }
+
+        /// <summary>枚举所有显示器上的窗口（双屏全显）：targetMonitor 置零，过滤逻辑与单屏完全共用。</summary>
+        public static void CollectAll(List<WindowInfo> outList,
+            IntPtr[] exclude, bool showAllVirtualDesktops)
+        {
+            _targetMonitor = IntPtr.Zero;
+            Run(outList, exclude, showAllVirtualDesktops);
+        }
+
+        private static void Run(List<WindowInfo> outList,
+            IntPtr[] exclude, bool showAllVirtualDesktops)
+        {
             _list = outList;
             _exclude = exclude ?? new IntPtr[0];
             _showAllVirtualDesktops = showAllVirtualDesktops;
@@ -140,8 +154,8 @@ namespace AltTabTerminator
             if (!minimized && fw > 0 && fh > 0 && fw < ResidW && fh < ResidH)
                 return true;
 
-            // 只保留鼠标所在显示器上的窗口
-            if (winMon != _targetMonitor)
+            // 只保留目标显示器上的窗口；_targetMonitor 为 Zero 表示全部屏，跳过该过滤
+            if (_targetMonitor != IntPtr.Zero && winMon != _targetMonitor)
                 return true;
 
             var info = WindowInfo.FromHandle(hwnd);

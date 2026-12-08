@@ -9,10 +9,15 @@
     <RootNamespace>AltTabTerminator</RootNamespace>
     <Product>AltTabTerminator</Product>
     <AssemblyTitle>同屏 Alt+Tab 缩略图切换器</AssemblyTitle>
+    <Version>6.0.0.0</Version>
+    <FileVersion>6.0.0.0</FileVersion>
+    <AssemblyVersion>6.0.0.0</AssemblyVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- exe 资源图标：让生成的 exe / 任务栏 / 文件管理器显示自定义图标 -->
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
@@ -20,5 +25,10 @@
     <!-- 规范声明适用 x64 与 ARM64 -->
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 同一份 ico 嵌入程序集，托盘图标运行时从内存加载（不依赖外部文件） -->
+    <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
 
 </Project>

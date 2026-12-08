@@ -4,7 +4,7 @@ using System.Windows.Forms;
 namespace AltTabTerminator
 {
     /// <summary>
-    /// 一个 message-only 隐藏窗口，用来接收键盘钩子异步投递的事件。
+    /// message-only 隐藏窗口：接收键盘钩子异步投递的事件。
     /// 钩子回调只做投递、立刻返回，重活都在 UI 线程处理。
     /// </summary>
     internal sealed class MsgWindow : NativeWindow
@@ -13,21 +13,28 @@ namespace AltTabTerminator
         public const int WM_APP_ALTUP = 0x8002;
         public const int WM_APP_ESC = 0x8003;
         public const int WM_APP_PREWARM = 0x8004;
+        public const int WM_APP_SCOPE = 0x8005;   // Alt+`：切换 当前屏/全部屏
+        public const int WM_APP_DIGIT = 0x8006;   // Alt+1..9：直选，wParam 为 1..9
 
         private readonly Action<int> _onTab;
         private readonly Action _onAltUp;
         private readonly Action _onEsc;
         private readonly Action _onPrewarm;
+        private readonly Action _onScope;
+        private readonly Action<int> _onDigit;
 
-        public MsgWindow(Action<int> onTab, Action onAltUp, Action onEsc, Action onPrewarm)
+        public MsgWindow(Action<int> onTab, Action onAltUp, Action onEsc, Action onPrewarm,
+            Action onScope, Action<int> onDigit)
         {
             _onTab = onTab;
             _onAltUp = onAltUp;
             _onEsc = onEsc;
             _onPrewarm = onPrewarm;
+            _onScope = onScope;
+            _onDigit = onDigit;
 
             var cp = new CreateParams();
-            cp.ClassName = "STATIC";
+            cp.ClassName = "STATIC";   // 复用系统既有类，不注册任何自定义窗口类
             cp.Caption = "AltTabTerminatorMsgWnd";
             cp.Parent = Native.HWND_MESSAGE;
             cp.Style = 0;
@@ -50,6 +57,12 @@ namespace AltTabTerminator
                     break;
                 case WM_APP_PREWARM:
                     if (_onPrewarm != null) _onPrewarm();
+                    break;
+                case WM_APP_SCOPE:
+                    if (_onScope != null) _onScope();
+                    break;
+                case WM_APP_DIGIT:
+                    if (_onDigit != null) _onDigit(m.WParam.ToInt32());
                     break;
             }
             base.WndProc(ref m);

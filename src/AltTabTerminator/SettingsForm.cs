@@ -1,0 +1,225 @@
+using System;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace AltTabTerminator
+{
+    /// <summary>
+    /// 标准 WinForms 设置窗口。
+    /// 关键点（针对历史“设置窗口打开失败：类已存在 / 打开设置后 Alt+Tab 失灵”）：
+    /// 1) 不手动 RegisterClass、不自定义 CreateParams.ClassName——窗口类由 WinForms 框架注册，
+    ///    框架内部保证只注册一次，不会触发 Win32 错误 1410（ERROR_CLASS_ALREADY_EXISTS）。
+    /// 2) 打开设置时主程序不卸载、不暂停键盘钩子；本窗口是普通可激活窗口，不影响 Alt+Tab 接管。
+    /// 3) 单实例：重复点托盘只把已打开的窗口前置，不重复 new（彻底回避任何重复创建路径）。
+    /// 4) 所有 ComboBox 用受控的固定项集合 + 安全索引，越界值夹取，杜绝构造期枚举异常。
+    /// </summary>
+    internal sealed class SettingsForm : Form
+    {
+        private static SettingsForm _open;
+
+        public static void ShowOnce(AppSettings settings, Action onApplied)
+        {
+            if (_open != null && !_open.IsDisposed)
+            {
+                try
+                {
+                    if (_open.WindowState == FormWindowState.Minimized)
+                        _open.WindowState = FormWindowState.Normal;
+                    _open.BringToFront();
+                    _open.Activate();
+                }
+                catch { }
+                return;
+            }
+            _open = new SettingsForm(settings, onApplied);
+            _open.Show();
+        }
+
+        private readonly AppSettings _settings;
+        private readonly Action _onApplied;
+
+        private readonly ComboBox _cardSize;
+        private readonly ComboBox _theme;
+        private readonly CheckBox _allVd;
+        private readonly CheckBox _scopeAll;
+        private readonly CheckBox _startup;
+        private readonly CheckBox _badges;
+        private readonly CheckBox _subtitle;
+
+        private SettingsForm(AppSettings settings, Action onApplied)
+        {
+            _settings = settings;
+            _onApplied = onApplied;
+
+            Text = "同屏 Alt+Tab 切换器 - 设置";
+            Icon = AppResources.AppIcon;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size(440, 430);
+            Font = new Font("Microsoft YaHei UI", 9f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+
+            int pad = 16, gap = 8;
+            int left = pad, top = pad;
+
+            // ---- 外观分组 ----
+            var grpLook = new GroupBox
+            {
+                Text = "外观",
+                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 132)
+            };
+            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle);
+            Controls.Add(grpLook);
+
+            // ---- 切换范围分组 ----
+            var grpScope = new GroupBox
+            {
+                Text = "切换范围",
+                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 118)
+            };
+            BuildScopeGroup(grpScope, out _allVd, out _scopeAll);
+            Controls.Add(grpScope);
+
+            // ---- 常规分组 ----
+            var grpGeneral = new GroupBox
+            {
+                Text = "常规",
+                Bounds = new Rectangle(pad, grpScope.Bottom + gap, ClientSize.Width - pad * 2, 64)
+            };
+            _startup = new CheckBox
+            {
+                Text = "开机时自动启动",
+                Left = 14, Top = 26, Width = grpGeneral.Width - 28,
+                Checked = AppSettings.IsStartupEnabled()
+            };
+            grpGeneral.Controls.Add(_startup);
+            Controls.Add(grpGeneral);
+
+            // ---- 底部按钮 ----
+            int btnW = 86, btnH = 30;
+            int btnTop = grpGeneral.Bottom + 14;
+            var btnCancel = new Button { Text = "取消", Width = btnW, Height = btnH, Left = ClientSize.Width - pad - btnW, Top = btnTop, DialogResult = DialogResult.Cancel };
+            var btnApply = new Button { Text = "应用", Width = btnW, Height = btnH, Top = btnTop };
+            btnApply.Left = btnCancel.Left - btnW - 8;
+            var btnOk = new Button { Text = "确定", Width = btnW, Height = btnH, Top = btnTop };
+            btnOk.Left = btnApply.Left - btnW - 8;
+
+            btnOk.Click += (s, e) => { if (Commit()) { Close(); } };
+            btnApply.Click += (s, e) => { Commit(); };
+            btnCancel.Click += (s, e) => { Close(); };
+
+            Controls.Add(btnOk);
+            Controls.Add(btnApply);
+            Controls.Add(btnCancel);
+            AcceptButton = btnOk;
+            CancelButton = btnCancel;
+
+            FormClosed += (s, e) => { _open = null; };
+        }
+
+        private void BuildLookGroup(GroupBox g, out ComboBox cardSize, out ComboBox theme,
+            out CheckBox badges, out CheckBox subtitle)
+        {
+            var lblSize = new Label { Text = "卡片大小：", Left = 14, Top = 28, AutoSize = true };
+            cardSize = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Left = 96, Top = 24, Width = 150
+            };
+            cardSize.Items.AddRange(new object[] { "紧凑", "标准", "大卡片" });
+            // 固定三项，安全夹取到 [0,2]
+            int cs = (int)_settings.CardSize;
+            cardSize.SelectedIndex = Math.Max(0, Math.Min(2, cs));
+
+            var lblTheme = new Label { Text = "配色主题：", Left = 14, Top = 60, AutoSize = true };
+            theme = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Left = 96, Top = 56, Width = 150
+            };
+            theme.Items.AddRange(new object[] { "跟随系统", "深色", "浅色" });
+            int th = (int)_settings.Theme;
+            theme.SelectedIndex = Math.Max(0, Math.Min(2, th));
+
+            badges = new CheckBox
+            {
+                Text = "卡片显示序号角标（按住 Alt 按数字键直选）",
+                Left = 14, Top = 92, Width = g.Width - 28,
+                Checked = _settings.ShowNumberBadges
+            };
+            subtitle = new CheckBox
+            {
+                Text = "卡片底部显示应用名副标题",
+                Left = 220, Top = 60, Width = g.Width - 234,
+                Checked = _settings.ShowAppSubtitle
+            };
+
+            g.Controls.Add(lblSize);
+            g.Controls.Add(cardSize);
+            g.Controls.Add(lblTheme);
+            g.Controls.Add(theme);
+            g.Controls.Add(badges);
+            g.Controls.Add(subtitle);
+        }
+
+        private void BuildScopeGroup(GroupBox g, out CheckBox allVd, out CheckBox scopeAll)
+        {
+            scopeAll = new CheckBox
+            {
+                Text = "默认显示所有屏幕的窗口（关闭则只切鼠标所在屏）",
+                Left = 14, Top = 26, Width = g.Width - 28,
+                Checked = _settings.ScopeAllMonitors
+            };
+            allVd = new CheckBox
+            {
+                Text = "显示其他虚拟桌面的窗口",
+                Left = 14, Top = 58, Width = g.Width - 28,
+                Checked = _settings.ShowAllVirtualDesktops
+            };
+
+            var hint = new Label
+            {
+                Text = "提示：面板打开时按住 Alt 再按 `（Tab 上方）可临时在“当前屏 / 全部屏”之间切换。",
+                Left = 14, Top = 88, Width = g.Width - 28, Height = 24,
+                ForeColor = Color.Gray
+            };
+
+            g.Controls.Add(scopeAll);
+            g.Controls.Add(allVd);
+            g.Controls.Add(hint);
+        }
+
+        /// <summary>把控件值写回设置并持久化 / 应用。返回是否成功。</summary>
+        private bool Commit()
+        {
+            try
+            {
+                _settings.CardSize = (CardSizePreset)Math.Max(0, Math.Min(2, _cardSize.SelectedIndex));
+                _settings.Theme = (ThemeMode)Math.Max(0, Math.Min(2, _theme.SelectedIndex));
+                _settings.ShowAllVirtualDesktops = _allVd.Checked;
+                _settings.ScopeAllMonitors = _scopeAll.Checked;
+                _settings.RunAtStartup = _startup.Checked;
+                _settings.ShowNumberBadges = _badges.Checked;
+                _settings.ShowAppSubtitle = _subtitle.Checked;
+
+                _settings.Save();
+                AppSettings.SetStartup(_startup.Checked);
+
+                if (_onApplied != null)
+                {
+                    try { _onApplied(); } catch { }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // 设置页异常不再被静默吞掉，弹出真实原因，便于定位
+                MessageBox.Show("保存设置失败：" + ex.Message, "同屏 Alt+Tab 切换器",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+    }
+}

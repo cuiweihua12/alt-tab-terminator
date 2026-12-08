@@ -23,11 +23,20 @@ namespace AltTabTerminator
         public const int VK_ESCAPE = 0x1B;
         public const int VK_LMENU = 0xA4;
         public const int VK_RMENU = 0xA5;
+        public const int VK_1 = 0x31;
+        public const int VK_9 = 0x39;
+        public const int VK_OEM_3 = 0xC0;   // ` ~ 键（Tab 上方）
 
         // ---- 窗口样式 / 常量 ----
         public const int SW_RESTORE = 9;
 
         public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        // ---- 虚拟屏系统度量 ----
+        public const int SM_XVIRTUALSCREEN = 76;
+        public const int SM_YVIRTUALSCREEN = 77;
+        public const int SM_CXVIRTUALSCREEN = 78;
+        public const int SM_CYVIRTUALSCREEN = 79;
 
         public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
@@ -154,6 +163,9 @@ namespace AltTabTerminator
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
 
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);

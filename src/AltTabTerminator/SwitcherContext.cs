@@ -29,6 +29,19 @@ namespace AltTabTerminator
         private IntPtr _warmMon;
         private int _warmTick;
 
+        // 虚拟桌面过滤开关：默认只显示当前虚拟桌面的窗口
+        // （规范 6.3 列为可配置项，默认关，后续接入设置页）
+        private const bool ShowAllVirtualDesktops = false;
+
+        // 预热快照有效期（毫秒）：覆盖“按住 Alt 停留较久再按 Tab”的场景
+        private const int WarmValidMs = 2500;
+
+        // 激活重试（非阻塞）：UI 线程定时器补拍，替代原先的同步 Sleep
+        private System.Windows.Forms.Timer _retryTimer;
+        private IntPtr _retryTarget = IntPtr.Zero;
+        private int _retryStage;
+        private bool _retryElevated;
+
         public SwitcherContext()
         {
             _inst = this;
@@ -108,6 +121,7 @@ namespace AltTabTerminator
                 "· Shift+Alt+Tab：反向选择\n" +
                 "· 鼠标移动到某项：选中它\n" +
                 "· 鼠标点击某项：直接切换过去\n" +
+                "· 滚轮：窗口较多时上下滚动\n" +
                 "· Esc：取消\n" +
                 "· 松开 Alt：切到选中窗口",
                 "AltTabTerminator", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -115,6 +129,12 @@ namespace AltTabTerminator
 
         private void ExitApp()
         {
+            if (_retryTimer != null)
+            {
+                _retryTimer.Stop();
+                _retryTimer.Dispose();
+                _retryTimer = null;
+            }
             if (_hook != IntPtr.Zero)
             {
                 Native.UnhookWindowsHookEx(_hook);
@@ -215,7 +235,7 @@ namespace AltTabTerminator
                     _panel != null ? _panel.Handle : IntPtr.Zero,
                     _msg != null ? _msg.Handle : IntPtr.Zero
                 };
-                WindowEnumerator.Collect(mon, list, exclude);
+                WindowEnumerator.Collect(mon, list, exclude, ShowAllVirtualDesktops);
 
                 _warm = list;
                 _warmMon = mon;
@@ -238,9 +258,9 @@ namespace AltTabTerminator
             var pt = new Native.POINT { X = cursor.X, Y = cursor.Y };
             IntPtr mon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
 
-            // 优先复用 Alt 按下时预热好的同屏快照（600ms 内），否则现场枚举
+            // 优先复用 Alt 按下时预热好的同屏快照（WarmValidMs 内），否则现场枚举
             bool useWarm = _warm != null && _warmMon == mon
-                && Environment.TickCount - _warmTick < 600;
+                && Environment.TickCount - _warmTick < WarmValidMs;
 
             _items.Clear();
             if (useWarm)
@@ -260,7 +280,7 @@ namespace AltTabTerminator
                     _panel != null ? _panel.Handle : IntPtr.Zero,
                     _msg != null ? _msg.Handle : IntPtr.Zero
                 };
-                WindowEnumerator.Collect(mon, _items, exclude);
+                WindowEnumerator.Collect(mon, _items, exclude, ShowAllVirtualDesktops);
             }
 
             if (_items.Count == 0)
@@ -304,14 +324,10 @@ namespace AltTabTerminator
             {
                 IntPtr tgt = items[sel].Hwnd;
                 IntPtr fg = Native.GetForegroundWindow();
-                bool elevated;
-                bool ok = Native.ActivateWindow(tgt, out elevated);
                 // 让原窗口退出 Alt 菜单高亮，避免残留
                 if (fg != IntPtr.Zero && fg != tgt)
                     Native.PostMessage(fg, Native.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
-
-                if (!ok && elevated)
-                    NotifyNeedsElevation();
+                BeginActivate(tgt);
             }
 
             _warm = null;
@@ -339,10 +355,58 @@ namespace AltTabTerminator
             _warm = null;
             _items.Clear();
 
+            BeginActivate(hwnd);
+        }
+
+        // ==================== 激活窗口（非阻塞重试） ====================
+
+        private void BeginActivate(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !Native.IsWindow(hwnd))
+                return;
+
             bool elevated;
-            bool ok = Native.ActivateWindow(hwnd, out elevated);
-            if (!ok && elevated)
+            if (Native.ActivateWindowOnce(hwnd, out elevated))
+                return;
+
+            // 第一次没成功（时序竞争 / 前台锁定），交给 UI 线程定时器补两拍。
+            // 不再同步 Sleep，避免阻塞消息泵导致连续快速切换卡顿。
+            _retryTarget = hwnd;
+            _retryElevated = elevated;
+            _retryStage = 0;
+            if (_retryTimer == null)
+            {
+                _retryTimer = new System.Windows.Forms.Timer();
+                _retryTimer.Interval = 40;
+                _retryTimer.Tick += OnRetryTick;
+            }
+            _retryTimer.Start();
+        }
+
+        private void OnRetryTick(object sender, EventArgs e)
+        {
+            _retryTimer.Stop();
+            if (_retryTarget == IntPtr.Zero)
+                return;
+            if (!Native.IsWindow(_retryTarget) || Native.GetForegroundWindow() == _retryTarget)
+            {
+                _retryTarget = IntPtr.Zero;
+                return;
+            }
+
+            if (_retryStage == 0)
+            {
+                _retryStage = 1;
+                bool elevated;
+                Native.ActivateWindowOnce(_retryTarget, out elevated);
+                _retryTimer.Start();   // 再给一拍机会
+                return;
+            }
+
+            // 最后一拍：强制兜底；仍失败且目标是高权限窗口时提示提权
+            if (!Native.ForceActivate(_retryTarget) && _retryElevated)
                 NotifyNeedsElevation();
+            _retryTarget = IntPtr.Zero;
         }
 
         // 高权限窗口（如点过“显示所有进程”的任务管理器）激活失败时，

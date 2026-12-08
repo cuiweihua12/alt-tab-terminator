@@ -7,44 +7,54 @@ using System.Windows.Forms;
 namespace AltTabTerminator
 {
     /// <summary>
-    /// 切换面板：深色圆角卡片，每行左侧为大尺寸窗口实时缩略图（按窗口真实比例缩放），
-    /// 右侧为应用图标、标题与应用名。选中行高亮并带左侧亮条，支持鼠标悬停选择与点击切换。
+    /// 切换面板：深色圆角卡片，按 16:9 网格排列（按窗口数自适应行列），
+    /// 缩略图用 DWM 实时缩略图、最小化窗口用静态快照回退，卡片底部一行显示图标与标题。
     /// 所有尺寸按目标显示器 DPI 缩放。
     /// </summary>
     internal sealed class ThumbnailPanel : Form
     {
-        private const int BasePadX = 12;
-        private const int BasePadY = 12;
-        private const int BaseRowH = 168;
-        private const int BaseMinRowH = 96;
-        private const int BaseRowGap = 10;
-        private const int BaseThumbW = 300;   // 基准缩略单元宽（行高未压缩时）
-        private const int BaseThumbH = 140;   // 基准缩略单元高
-        private const int BasePanelMaxW = 880;
+        // ---- 布局基准（单位 DIP，96 DPI）----
+        private const int BasePad = 24;          // 面板内边距（规范 2.1）
+        private const int BaseGap = 16;          // 卡片间距（规范 2.1）
+        private const int BaseCardW = 240;       // 单卡片最大宽度（规范 2.2：240×135）
+        private const int MinCardW = 140;        // 单卡片最小宽度（低于此不再缩，改为滚动）
+        private const int BasePanelMaxW = 1600;  // 面板绝对宽度上限（安全阀，规范无硬上限）
+        private const int InfoStripH = 28;       // 卡片底部信息栏高度（规范 2.3）
+        private const int IconSize = 16;         // 信息栏应用图标尺寸（规范 2.3）
+        private const int RadiusPanel = 8;       // 面板圆角（规范 1.2）
+        private const int RadiusCard = 6;        // 卡片圆角（规范 1.2）
 
-        private static readonly Color CardBack = Color.FromArgb(32, 32, 33);
-        private static readonly Color SelBack = Color.FromArgb(38, 80, 128);
-        private static readonly Color SelBorder = Color.FromArgb(84, 172, 255);
-        private static readonly Color SelBar = Color.FromArgb(110, 190, 255);
-        private static readonly Color TextColor = Color.FromArgb(242, 242, 242);
-        private static readonly Color SubTextColor = Color.FromArgb(158, 158, 158);
+        private static readonly Color PanelBack = Color.FromArgb(31, 31, 31);
+        private static readonly Color CardBack = Color.FromArgb(45, 45, 45);      // #2D2D2D
+        private static readonly Color SelCardBack = Color.FromArgb(53, 53, 53);
+        private static readonly Color SelBorder = Color.FromArgb(76, 194, 255);   // #4CC2FF
+        private static readonly Color GlowColor = Color.FromArgb(51, 76, 194, 255); // 外发光 0.2
+        private static readonly Color TextColor = Color.FromArgb(255, 255, 255);
+        private static readonly Color SubTextColor = Color.FromArgb(204, 204, 204);
         private static readonly Color ThumbBack = Color.FromArgb(20, 20, 20);
         private static readonly Color ThumbBorder = Color.FromArgb(72, 72, 72);
 
         private List<WindowInfo> _items = new List<WindowInfo>();
         private int _sel;
 
-        // 悬停装弹：面板弹出瞬间系统会把光标所在行送一次鼠标移动事件，
+        // 悬停装弹：面板弹出瞬间系统会把光标所在卡片送一次合成鼠标移动事件，
         // 此时不能让鼠标抢走键盘选择；只有鼠标真正移动超过阈值后才允许悬停改选。
+        // （规范 4.2「鼠标跟手」的例外条款，见设计规范 v1.2 第 4.2 节）
+        private const int HoverArmDIP = 8;
         private bool _hoverArmed;
         private Point _anchorMouse;
 
         private float _scale = 1f;
-        private int _padX = BasePadX, _padY = BasePadY;
-        private int _rowH = BaseRowH, _rowGap = BaseRowGap;
-        private int _thumbW = BaseThumbW, _thumbH = BaseThumbH;
+        private int _padX, _padY, _gap;
+        private int _cardW, _cardH;
+        private int _cols = 1, _rows = 1;
+        private int _panelW, _panelH;
+        private int _contentH;
+        private int _scroll;
+        private int _maxScroll;
 
-        private readonly List<IntPtr> _thumbs = new List<IntPtr>();
+        // 缩略图池：按窗口句柄持久登记，跨多次弹出复用（规范 7.2「注册一次」）
+        private readonly Dictionary<IntPtr, IntPtr> _thumbs = new Dictionary<IntPtr, IntPtr>();
         private readonly Dictionary<IntPtr, Bitmap> _captures = new Dictionary<IntPtr, Bitmap>();
         private readonly Dictionary<IntPtr, Bitmap> _icons = new Dictionary<IntPtr, Bitmap>();
 
@@ -60,20 +70,21 @@ namespace AltTabTerminator
             TopMost = true;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            BackColor = CardBack;
+            BackColor = PanelBack;
             DoubleBuffered = true;
             SetStyle(ControlStyles.AllPaintingInWmPaint
                      | ControlStyles.UserPaint
                      | ControlStyles.OptimizedDoubleBuffer
                      | ControlStyles.ResizeRedraw, true);
 
-            _titleFont = new Font(PickFamily(), 12.5f, FontStyle.Regular, GraphicsUnit.Point);
-            _subFont = new Font(PickFamily(), 10f, FontStyle.Regular, GraphicsUnit.Point);
+            _titleFont = new Font(PickFamily(), 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+            _subFont = new Font(PickFamily(), 9f, FontStyle.Regular, GraphicsUnit.Point);
         }
 
         private static string PickFamily()
         {
-            foreach (var name in new[] { "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI" })
+            // 规范 1.2：优先 Segoe UI Variable，中文回退微软雅黑
+            foreach (var name in new[] { "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI" })
             {
                 try
                 {
@@ -117,40 +128,21 @@ namespace AltTabTerminator
             _sel = sel;
 
             _scale = Native.GetMonitorScale(monitor);
-            _padX = S(BasePadX);
-            _padY = S(BasePadY);
-            _rowGap = S(BaseRowGap);
-            _rowH = S(BaseRowH);
-
-            int n = _items.Count;
-            int maxH = Math.Max(S(240), work.Height - S(60));
-            if (n > 0 && _padY * 2 + n * _rowH > maxH)
-                _rowH = Math.Max(S(BaseMinRowH), (maxH - _padY * 2) / n);
-
-            // 缩略单元高度随行高缩放，宽度保持 15:7 的基准单元比例
-            _thumbH = Math.Max(S(56), _rowH - S(28));
-            _thumbW = (int)Math.Round(_thumbH * (BaseThumbW / (double)BaseThumbH));
-
-            int width = Math.Min(S(BasePanelMaxW),
-                work.Width - S(40));
-            width = Math.Max(width, _thumbW + S(420));
-            int height = _padY * 2 + Math.Max(1, n) * _rowH;
-            if (height > maxH) height = maxH;
+            if (_scale <= 0.01f) _scale = 1f;
 
             IntPtr h = Handle; // 确保句柄已创建
 
-            ClientSize = new Size(width, height);
+            ComputeLayout(work, _items.Count);
+            PruneCaches();
+
+            ClientSize = new Size(_panelW, _panelH);
             ApplyRoundRegion();
 
-            int x = work.Left + (work.Width - width) / 2;
-            int y = work.Top + (work.Height - height) / 2;
+            int x = work.Left + (work.Width - _panelW) / 2;
+            int y = work.Top + (work.Height - _panelH) / 2;
             Location = new Point(x, y);
 
-            if (_icons.Count > 400)
-                ClearIcons();
-
-            ReleaseThumbnails();
-            BuildCaptures();
+            UpdateThumbnails();
 
             // 重置悬停装弹：记录弹出瞬间光标位置，短暂静止期内悬停不接管选择
             _hoverArmed = false;
@@ -167,77 +159,130 @@ namespace AltTabTerminator
         public void SelectIndex(int idx)
         {
             _sel = idx;
+            EnsureVisible(idx);
             Invalidate();
         }
 
         public void HidePanel()
         {
-            ReleaseThumbnails();
+            // 缩略图保持登记（池化），仅在退出进程时统一释放；下次弹出直接复用，消除顿挫。
             if (Visible)
                 Hide();
         }
 
-        // ==================== 缩略图注册 ====================
+        // ==================== 布局 ====================
 
-        private void ReleaseThumbnails()
+        private void ComputeLayout(Rectangle work, int n)
         {
-            foreach (var t in _thumbs)
-            {
-                try { Native.DwmUnregisterThumbnail(t); } catch { }
-            }
-            _thumbs.Clear();
+            _padX = S(BasePad);
+            _padY = S(BasePad);
+            _gap = S(BaseGap);
 
-            foreach (var b in _captures.Values)
+            // 规范 2.1：最大宽度 = 工作区 90%，最大高度 = 工作区 60%
+            int maxW = Math.Min(S(BasePanelMaxW), (int)Math.Round(work.Width * 0.90));
+            maxW = Math.Max(maxW, S(400));
+            int maxH = Math.Max(S(220), (int)Math.Round(work.Height * 0.60));
+
+            int availW = Math.Max(S(200), maxW - _padX * 2);
+            int availH = Math.Max(S(120), maxH - _padY * 2);
+
+            int maxCardW = S(BaseCardW);
+            int minCardW = S(MinCardW);
+
+            int bestCols = 0, bestRows = 0, bestCardW = 0;
+            for (int rows = 1; rows <= n; rows++)
             {
-                try { b.Dispose(); } catch { }
+                int cols = (n + rows - 1) / rows;
+                int cw = (availW - (cols - 1) * _gap) / cols;
+                if (cw > maxCardW) cw = maxCardW;
+                if (cw < 1) cw = 1;
+                int ch = cw * 9 / 16;
+                int needH = rows * ch + (rows - 1) * _gap;
+                int needW = cols * cw + (cols - 1) * _gap;
+                if (needW <= availW && needH <= availH && cw > bestCardW)
+                {
+                    bestCardW = cw;
+                    bestCols = cols;
+                    bestRows = rows;
+                }
             }
-            _captures.Clear();
+
+            if (bestCols == 0)
+            {
+                // 窗口过多，任何行列都放不下：退到最小卡片尺寸，超出部分用滚轮滚动
+                bestCardW = minCardW;
+                bestCols = Math.Max(1, availW / (bestCardW + _gap));
+                bestRows = (n + bestCols - 1) / bestCols;
+            }
+
+            _cardW = bestCardW;
+            _cardH = _cardW * 9 / 16;
+            _cols = bestCols;
+            _rows = bestRows;
+
+            int gridW = _cols * _cardW + (_cols - 1) * _gap;
+            _contentH = _rows * _cardH + (_rows - 1) * _gap;
+
+            _panelW = Math.Min(maxW, Math.Max(S(360), gridW + _padX * 2));
+            _panelH = Math.Min(maxH, Math.Max(S(160), _contentH + _padY * 2));
+            _maxScroll = Math.Max(0, _contentH - (_panelH - _padY * 2));
+            _scroll = 0;
         }
 
-        private void BuildCaptures()
+        private Rectangle CardRect(int i)
+        {
+            if (_cardW <= 0 || _cardH <= 0)
+                return Rectangle.Empty;
+            int r = i / _cols, c = i % _cols;
+            int inRow = Math.Min(_cols, _items.Count - r * _cols);
+            int rowW = inRow * _cardW + (inRow - 1) * _gap;
+            int x0 = (ClientSize.Width - rowW) / 2;
+            int x = x0 + c * (_cardW + _gap);
+            int y = _padY + r * (_cardH + _gap) - _scroll;
+            return new Rectangle(x, y, _cardW, _cardH);
+        }
+
+        /// <summary>卡片内缩略图区域（卡片上方，留出底部信息栏）。</summary>
+        private Rectangle CardThumbRect(int i)
+        {
+            var card = CardRect(i);
+            int inset = S(3);
+            int strip = S(InfoStripH);
+            return new Rectangle(card.X + inset, card.Y + inset,
+                Math.Max(1, card.Width - inset * 2),
+                Math.Max(1, card.Height - strip - inset * 2));
+        }
+
+        private int HitTest(Point p)
         {
             for (int i = 0; i < _items.Count; i++)
             {
-                var it = _items[i];
-                Rectangle cell = ThumbCell(i);
-                Rectangle tr = FitTarget(it, cell);
-
-                if (it.IsMinimized)
-                {
-                    var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
-                    if (bmp != null)
-                        _captures[it.Hwnd] = bmp;
-                    continue;
-                }
-
-                IntPtr thumb;
-                int hr = Native.DwmRegisterThumbnail(Handle, it.Hwnd, out thumb);
-                if (hr == 0 && thumb != IntPtr.Zero)
-                {
-                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
-                    props.dwFlags = Native.DWM_TNP_RECTDESTINATION
-                                  | Native.DWM_TNP_VISIBLE
-                                  | Native.DWM_TNP_OPACITY;
-                    props.rcDestination = Native.ToRECT(tr);
-                    props.opacity = 255;
-                    props.fVisible = true;
-                    Native.DwmUpdateThumbnailProperties(thumb, ref props);
-                    _thumbs.Add(thumb);
-                }
-                else
-                {
-                    var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
-                    if (bmp != null)
-                        _captures[it.Hwnd] = bmp;
-                }
+                if (CardRect(i).Contains(p))
+                    return i;
             }
+            return -1;
+        }
+
+        private void EnsureVisible(int idx)
+        {
+            if (_maxScroll <= 0 || _cardW <= 0)
+                return;
+            int r = idx / _cols;
+            int top = r * (_cardH + _gap);
+            int bottom = top + _cardH;
+            int viewTop = _scroll;
+            int viewBottom = _scroll + (_panelH - _padY * 2);
+            if (top < viewTop)
+                _scroll = Math.Max(0, top);
+            else if (bottom > viewBottom)
+                _scroll = Math.Min(_maxScroll, bottom - (_panelH - _padY * 2));
         }
 
         private void ApplyRoundRegion()
         {
             try
             {
-                using (var path = RoundedRect(new Rectangle(0, 0, Width, Height), S(12)))
+                using (var path = RoundedRect(new Rectangle(0, 0, Width, Height), S(RadiusPanel)))
                 {
                     var old = Region;
                     Region = new System.Drawing.Region(path);
@@ -251,7 +296,7 @@ namespace AltTabTerminator
         {
             int d = radius * 2;
             var path = new GraphicsPath();
-            if (d <= 0)
+            if (d <= 0 || r.Width <= 0 || r.Height <= 0)
             {
                 path.AddRectangle(r);
                 return path;
@@ -264,32 +309,129 @@ namespace AltTabTerminator
             return path;
         }
 
-        // ==================== 布局 ====================
+        // ==================== 缩略图池 ====================
 
-        private Rectangle RowRect(int i)
+        /// <summary>清理已消失窗口的缩略图 / 截图 / 图标缓存。</summary>
+        private void PruneCaches()
         {
-            return new Rectangle(_padX, _padY + i * _rowH,
-                Math.Max(10, ClientSize.Width - _padX * 2), _rowH - _rowGap);
-        }
+            var alive = new HashSet<IntPtr>();
+            for (int i = 0; i < _items.Count; i++)
+                alive.Add(_items[i].Hwnd);
 
-        /// <summary>缩略图所在的单元矩形（背景框）。</summary>
-        private Rectangle ThumbCell(int i)
-        {
-            var row = RowRect(i);
-            int th = Math.Min(_thumbH, row.Height - S(14));
-            int tw = Math.Min(_thumbW, (int)Math.Round(th * (BaseThumbW / (double)BaseThumbH)));
-            return new Rectangle(row.X + S(12), row.Y + (row.Height - th) / 2, tw, th);
-        }
-
-        /// <summary>按窗口真实宽高比把画面 contain 进单元，DWM 缩略图用，避免拉伸变形。</summary>
-        private Rectangle FitTarget(WindowInfo it, Rectangle cell)
-        {
-            double sw = 0, sh = 0;
-            if (it.Rect.Width > 0 && it.Rect.Height > 0)
+            var dead = new List<IntPtr>();
+            foreach (var kv in _thumbs)
+                if (!alive.Contains(kv.Key)) dead.Add(kv.Key);
+            foreach (var k in dead)
             {
-                sw = it.Rect.Width;
-                sh = it.Rect.Height;
+                try { Native.DwmUnregisterThumbnail(_thumbs[k]); } catch { }
+                _thumbs.Remove(k);
             }
+
+            var deadCap = new List<IntPtr>();
+            foreach (var k in _captures.Keys)
+                if (!alive.Contains(k)) deadCap.Add(k);
+            foreach (var k in deadCap)
+            {
+                var b = _captures[k];
+                _captures.Remove(k);
+                if (b != null) b.Dispose();
+            }
+
+            var deadIcon = new List<IntPtr>();
+            foreach (var k in _icons.Keys)
+                if (!alive.Contains(k)) deadIcon.Add(k);
+            foreach (var k in deadIcon)
+            {
+                var b = _icons[k];
+                _icons.Remove(k);
+                if (b != null) b.Dispose();
+            }
+        }
+
+        /// <summary>
+        /// 登记 / 更新所有卡片的缩略图：新窗口增量注册，已登记的只更新目标矩形，
+        /// 最小化或注册失败的窗口退回静态快照。
+        /// </summary>
+        private void UpdateThumbnails()
+        {
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var it = _items[i];
+                Rectangle cell = CardThumbRect(i);
+                Rectangle tr = FitTarget(it, cell);
+
+                if (it.IsMinimized)
+                {
+                    // 最小化窗口 DWM 缩略图不可用 -> 静态快照（每个窗口只抓一次）
+                    IntPtr oldThumb;
+                    if (_thumbs.TryGetValue(it.Hwnd, out oldThumb))
+                    {
+                        try { Native.DwmUnregisterThumbnail(oldThumb); } catch { }
+                        _thumbs.Remove(it.Hwnd);
+                    }
+                    if (!_captures.ContainsKey(it.Hwnd))
+                    {
+                        var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
+                        if (bmp != null)
+                            _captures[it.Hwnd] = bmp;
+                    }
+                    continue;
+                }
+
+                IntPtr thumb;
+                if (!_thumbs.TryGetValue(it.Hwnd, out thumb))
+                {
+                    int hr = Native.DwmRegisterThumbnail(Handle, it.Hwnd, out thumb);
+                    if (hr == 0 && thumb != IntPtr.Zero)
+                    {
+                        _thumbs[it.Hwnd] = thumb;
+                        Bitmap old;
+                        if (_captures.TryGetValue(it.Hwnd, out old))
+                        {
+                            _captures.Remove(it.Hwnd);
+                            if (old != null) old.Dispose();
+                        }
+                    }
+                    else
+                    {
+                        thumb = IntPtr.Zero;
+                        if (!_captures.ContainsKey(it.Hwnd))
+                        {
+                            var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
+                            if (bmp != null)
+                                _captures[it.Hwnd] = bmp;
+                        }
+                    }
+                }
+
+                if (thumb != IntPtr.Zero)
+                {
+                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
+                    props.dwFlags = Native.DWM_TNP_RECTDESTINATION
+                                  | Native.DWM_TNP_VISIBLE
+                                  | Native.DWM_TNP_OPACITY;
+                    // rcDestination 使用目标窗口客户区坐标（物理像素），与下方绘制坐标一致
+                    props.rcDestination = Native.ToRECT(tr);
+                    props.opacity = 255;
+                    props.fVisible = true;
+                    Native.DwmUpdateThumbnailProperties(thumb, ref props);
+                }
+            }
+        }
+
+        private void ReleaseAllThumbnails()
+        {
+            foreach (var kv in _thumbs)
+            {
+                try { Native.DwmUnregisterThumbnail(kv.Value); } catch { }
+            }
+            _thumbs.Clear();
+        }
+
+        /// <summary>按窗口真实宽高比把画面 contain 进单元，避免拉伸变形。</summary>
+        private static Rectangle FitTarget(WindowInfo it, Rectangle cell)
+        {
+            double sw = it.Rect.Width, sh = it.Rect.Height;
             if (sw <= 0 || sh <= 0)
                 return cell;
 
@@ -300,14 +442,6 @@ namespace AltTabTerminator
                                  cell.Y + (cell.Height - h) / 2, w, h);
         }
 
-        private int RowIndexAt(Point p)
-        {
-            int i = (p.Y - _padY) / Math.Max(1, _rowH);
-            if (i < 0) i = 0;
-            if (i >= _items.Count) i = _items.Count - 1;
-            return i;
-        }
-
         // ==================== 绘制 ====================
 
         protected override void OnPaint(PaintEventArgs e)
@@ -316,46 +450,41 @@ namespace AltTabTerminator
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            using (var b = new SolidBrush(CardBack))
+            using (var b = new SolidBrush(PanelBack))
                 g.FillRectangle(b, ClientRectangle);
 
             for (int i = 0; i < _items.Count; i++)
-                DrawRow(g, i);
+                DrawCard(g, i);
 
-            using (var pen = new Pen(Color.FromArgb(64, 64, 64)))
-            using (var path = RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), S(12)))
+            using (var pen = new Pen(Color.FromArgb(60, 60, 60)))
+            using (var path = RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), S(RadiusPanel)))
                 g.DrawPath(pen, path);
         }
 
-        private void DrawRow(Graphics g, int i)
+        private void DrawCard(Graphics g, int i)
         {
             var it = _items[i];
-            var row = RowRect(i);
+            var card = CardRect(i);
+            if (card.Bottom < 0 || card.Top > ClientSize.Height)
+                return;
+
             bool sel = (i == _sel);
 
             if (sel)
-            {
-                using (var path = RoundedRect(row, S(8)))
-                {
-                    using (var b = new SolidBrush(SelBack))
-                        g.FillPath(b, path);
-                    using (var pen = new Pen(SelBorder, Math.Max(1.5f, 1.5f * _scale)))
-                        g.DrawPath(pen, path);
-                }
+                DrawGlow(g, card);
 
-                // 左侧亮条
-                int barH = row.Height / 2;
-                using (var b = new SolidBrush(SelBar))
-                using (var path = RoundedRect(
-                    new Rectangle(row.X + S(4), row.Y + (row.Height - barH) / 2, S(4), barH), S(2)))
-                {
+            using (var path = RoundedRect(card, S(RadiusCard)))
+            {
+                using (var b = new SolidBrush(sel ? SelCardBack : CardBack))
                     g.FillPath(b, path);
-                }
+                using (var pen = new Pen(sel ? SelBorder : Color.FromArgb(60, 60, 60),
+                                         sel ? Math.Max(1.5f, 1.5f * _scale) : Math.Max(1f, 1f * _scale)))
+                    g.DrawPath(pen, path);
             }
 
-            var cell = ThumbCell(i);
+            var cell = CardThumbRect(i);
 
-            // 缩略图底板
+            // 缩略图底板（实时缩略图由 DWM 绘制在其上；最小化窗口画静态快照）
             using (var b = new SolidBrush(ThumbBack))
                 g.FillRectangle(b, cell);
 
@@ -366,48 +495,49 @@ namespace AltTabTerminator
                 g.DrawImage(cap, FitInside(cap.Size, cell));
             }
 
-            using (var pen = new Pen(sel ? SelBorder : ThumbBorder))
+            using (var pen = new Pen(ThumbBorder))
                 g.DrawRectangle(pen, cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
 
-            // ---- 右侧文字区：图标 + 标题 同一行，副标题在其下，整块垂直居中 ----
-            int textX = cell.Right + S(18);
-            int textRight = row.Right - S(16);
-            int textW = Math.Max(40, textRight - textX);
-
-            int iconSize = S(30);
-            int titleH = S(26);
-            int subH = S(20);
-            int blockH = Math.Max(iconSize, titleH) + S(6) + subH;
-            int top = row.Y + (row.Height - blockH) / 2;
+            // ---- 底部信息栏：图标 + 单行标题 ----
+            int stripY = card.Bottom - S(InfoStripH);
+            int textX = card.X + S(8);
+            int textRight = card.Right - S(8);
 
             var icon = GetIcon(it.Hwnd);
-            int titleX = textX;
             if (icon != null)
             {
-                g.DrawImage(icon, new Rectangle(textX, top, iconSize, iconSize));
-                titleX = textX + iconSize + S(10);
+                int isz = S(IconSize);
+                g.DrawImage(icon, new Rectangle(textX, stripY + (S(InfoStripH) - isz) / 2, isz, isz));
+                textX += isz + S(8);
             }
 
-            int titleW = Math.Max(20, textRight - titleX);
-            var titleRect = new Rectangle(titleX, top, titleW, titleH);
+            int titleW = Math.Max(20, textRight - textX);
+            var titleRect = new Rectangle(textX, stripY, titleW, S(InfoStripH));
             TextRenderer.DrawText(g, it.Title, _titleFont, titleRect,
-                sel ? Color.White : TextColor,
+                sel ? TextColor : Color.FromArgb(230, 230, 230),
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
                 | TextFormatFlags.SingleLine);
 
-            string sub = it.AppName ?? "";
             if (it.IsMinimized)
-                sub = string.IsNullOrEmpty(sub) ? "已最小化" : sub + " · 已最小化";
-            if (!string.IsNullOrEmpty(sub))
             {
-                var subRect = new Rectangle(titleX, top + Math.Max(iconSize, titleH) + S(6),
-                    Math.Max(20, textRight - titleX), subH);
-                TextRenderer.DrawText(g, sub, _subFont, subRect,
-                    sel ? Color.FromArgb(206, 226, 246) : SubTextColor,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter
-                    | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
-                    | TextFormatFlags.SingleLine);
+                string tag = "已最小化";
+                var sz = TextRenderer.MeasureText(g, tag, _subFont);
+                var tagRect = new Rectangle(card.Right - sz.Width - S(10), stripY + S(2), sz.Width, S(InfoStripH) - S(4));
+                TextRenderer.DrawText(g, tag, _subFont, tagRect, SubTextColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+
+        private void DrawGlow(Graphics g, Rectangle card)
+        {
+            int spread = S(4);
+            for (int k = spread; k >= 1; k--)
+            {
+                var r = new Rectangle(card.X - k, card.Y - k, card.Width + k * 2, card.Height + k * 2);
+                using (var path = RoundedRect(r, S(RadiusCard) + k))
+                using (var pen = new Pen(GlowColor, Math.Max(1f, 1f * _scale)))
+                    g.DrawPath(pen, path);
             }
         }
 
@@ -429,22 +559,17 @@ namespace AltTabTerminator
             Bitmap bmp = null;
             try
             {
-                var ico = Native.GetWindowIcon(hwnd);
-                if (ico != null)
-                    bmp = ico.ToBitmap();
+                // Icon.FromHandle 包装的是系统图标句柄，用后必须释放包装对象，
+                // 否则长时间运行会累积 GDI 句柄。
+                using (var ico = Native.GetWindowIcon(hwnd))
+                {
+                    if (ico != null)
+                        bmp = ico.ToBitmap();
+                }
             }
-            catch { }
+            catch { bmp = null; }
             _icons[hwnd] = bmp;
             return bmp;
-        }
-
-        private void ClearIcons()
-        {
-            foreach (var b in _icons.Values)
-            {
-                if (b != null) b.Dispose();
-            }
-            _icons.Clear();
         }
 
         // ==================== 鼠标 ====================
@@ -455,23 +580,48 @@ namespace AltTabTerminator
             if (_items.Count == 0)
                 return;
 
-            // 弹出后等鼠标真正移动超过阈值（约 8px）才装弹，避免弹出瞬间的
-            // 合成移动事件把键盘选中项抢走（表现为“第一次 Tab 先往上跳”）
+            // 弹出后等鼠标真正移动超过阈值（约 8 DIP）才装弹，避免弹出瞬间的
+            // 合成移动事件把键盘选中项抢走（表现为“第一次 Tab 先往上跳”）。
             if (!_hoverArmed)
             {
                 Point now = Cursor.Position;
-                if (Math.Abs(now.X - _anchorMouse.X) < S(8)
-                    && Math.Abs(now.Y - _anchorMouse.Y) < S(8))
+                if (Math.Abs(now.X - _anchorMouse.X) < S(HoverArmDIP)
+                    && Math.Abs(now.Y - _anchorMouse.Y) < S(HoverArmDIP))
                     return;
                 _hoverArmed = true;
             }
 
-            int i = RowIndexAt(e.Location);
-            if (i != _sel)
+            int i = HitTest(e.Location);
+            if (i >= 0 && i != _sel)
             {
                 _sel = i;
                 Invalidate();
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (_maxScroll <= 0)
+                return;
+            _scroll -= Math.Sign(e.Delta) * S(24);
+            if (_scroll < 0) _scroll = 0;
+            if (_scroll > _maxScroll) _scroll = _maxScroll;
+            // 滚动后重排缩略图目标矩形
+            for (int i = 0; i < _items.Count; i++)
+            {
+                IntPtr thumb;
+                if (!_items[i].IsMinimized && _thumbs.TryGetValue(_items[i].Hwnd, out thumb))
+                {
+                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
+                    props.dwFlags = Native.DWM_TNP_RECTDESTINATION | Native.DWM_TNP_VISIBLE | Native.DWM_TNP_OPACITY;
+                    props.rcDestination = Native.ToRECT(FitTarget(_items[i], CardThumbRect(i)));
+                    props.opacity = 255;
+                    props.fVisible = true;
+                    Native.DwmUpdateThumbnailProperties(thumb, ref props);
+                }
+            }
+            Invalidate();
         }
 
         protected override void OnMouseClick(MouseEventArgs e)
@@ -479,7 +629,9 @@ namespace AltTabTerminator
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left || _items.Count == 0)
                 return;
-            int i = RowIndexAt(e.Location);
+            int i = HitTest(e.Location);
+            if (i < 0)
+                return;
             var hwnd = _items[i].Hwnd;
             if (RowActivated != null)
                 RowActivated(hwnd);
@@ -489,11 +641,12 @@ namespace AltTabTerminator
         {
             if (disposing)
             {
-                ReleaseThumbnails();
-                foreach (var b in _icons.Values)
-                {
+                ReleaseAllThumbnails();
+                foreach (var b in _captures.Values)
                     if (b != null) b.Dispose();
-                }
+                _captures.Clear();
+                foreach (var b in _icons.Values)
+                    if (b != null) b.Dispose();
                 _icons.Clear();
                 _titleFont.Dispose();
                 _subFont.Dispose();

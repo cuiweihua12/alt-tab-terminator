@@ -63,12 +63,36 @@
 ```bash
 cd src/AltTabTerminator
 
-# 单文件自包含发布（x64，产物在 bin/Release/net8.0-windows/win-x64/publish/）
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+# ① 完整版（推荐）：自包含 + 单文件 + 压缩 + 内嵌原生库，目标机免装运行库
+#    x64 产物约 66 MB，输出在 bin/Release/net8.0-windows/win-x64/publish/
+dotnet publish -c Release -r win-x64 --self-contained true \
+  -p:PublishSingleFile=true \
+  -p:EnableCompressionInSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true
 
-# ARM64 版本
-dotnet publish -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true
+# ② 精简版：框架依赖 + 单文件，产物约 190 KB，需目标机已装 .NET 8 桌面运行时（x64）
+dotnet publish -c Release -r win-x64 --self-contained false \
+  -p:PublishSingleFile=true \
+  -p:PublishTrimmed=false
+
+# ③ ARM64 完整版：参数与 ① 相同，仅把 RID 换成 win-arm64
+dotnet publish -c Release -r win-arm64 --self-contained true \
+  -p:PublishSingleFile=true \
+  -p:EnableCompressionInSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true
 ```
+
+发布参数说明：
+
+| 参数 | 作用 |
+|------|------|
+| `--self-contained true` | 把 .NET 运行时打进 exe，目标机免装运行库，体积较大 |
+| `--self-contained false` | 框架依赖，exe 只含应用本体，需目标机预装 .NET 8 桌面运行时 |
+| `-p:PublishSingleFile=true` | 合成单个 exe |
+| `-p:EnableCompressionInSingleFile=true` | 压缩包内运行时，体积约减半；**仅自包含模式可用**，框架依赖模式下会报 `NETSDK1176` |
+| `-p:IncludeNativeLibrariesForSelfExtract=true` | 把 `D3DCompiler`、`PenImc`、WPF 等原生库一并打进单文件，首次运行解压到临时目录（首启略慢） |
+
+> 完整版与精简版**功能完全一致**，差别只在是否自带运行时。不确定目标机是否装过 .NET 8 时，用完整版。
 
 也可以在 Visual Studio 2022 直接打开 `AltTabTerminator.csproj` 编译运行。
 

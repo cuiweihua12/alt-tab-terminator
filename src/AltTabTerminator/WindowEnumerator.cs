@@ -4,21 +4,36 @@ using System.Windows.Forms;
 
 namespace AltTabTerminator
 {
-    /// <summary>枚举鼠标所在显示器上、会被 Alt+Tab 显示的顶层窗口（按 Z 序，最近使用在前）。</summary>
+    /// <summary>
+    /// 枚举鼠标所在显示器上、会被 Alt+Tab 显示的顶层窗口（按 Z 序，最近使用在前）。
+    /// 过滤阈值集中为常量，并按窗口所在屏的 DPI 归一化后再比较，
+    /// 避免 4K/缩放屏下把真实窗口误杀、或把残留小窗误放。
+    /// </summary>
     internal static class WindowEnumerator
     {
+        // 以下阈值单位均为 DIP（96 DPI 基准）；比较前先除以窗口所在屏的缩放系数。
+        private const int SplashMaxW = 560;   // 启动画面 / 幽灵窗的最大宽度
+        private const int SplashMaxH = 400;   // 启动画面 / 幽灵窗的最大高度
+        private const int TinyW = 200;        // 无标题小窗判定宽度
+        private const int TinyH = 120;        // 无标题小窗判定高度
+        private const int ResidW = 140;       // 残留小窗判定宽度
+        private const int ResidH = 80;        // 残留小窗判定高度
+
         private static Native.EnumWindowsProc _proc;
 
         private static IntPtr _targetMonitor;
         private static List<WindowInfo> _list;
         private static IntPtr[] _exclude;
         private static int _myPid;
+        private static bool _showAllVirtualDesktops;
 
-        public static void Collect(IntPtr targetMonitor, List<WindowInfo> outList, IntPtr[] exclude)
+        public static void Collect(IntPtr targetMonitor, List<WindowInfo> outList,
+            IntPtr[] exclude, bool showAllVirtualDesktops)
         {
             _targetMonitor = targetMonitor;
             _list = outList;
             _exclude = exclude ?? new IntPtr[0];
+            _showAllVirtualDesktops = showAllVirtualDesktops;
             _myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
 
             if (_proc == null)
@@ -48,6 +63,10 @@ namespace AltTabTerminator
             if ((int)pid == _myPid)
                 return true;
 
+            // 虚拟桌面过滤：默认只看当前桌面，避免列出并允许切到其他虚拟桌面的窗口
+            if (!_showAllVirtualDesktops && !Native.IsWindowOnCurrentVirtualDesktop(hwnd))
+                return true;
+
             long ex = Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE).ToInt64();
             bool appWin = (ex & Native.WS_EX_APPWINDOW) != 0;
             bool toolWin = (ex & Native.WS_EX_TOOLWINDOW) != 0;
@@ -68,15 +87,21 @@ namespace AltTabTerminator
             string title = Native.GetWindowTextOf(hwnd);
             var frame = Native.GetExtendedFrame(hwnd);
 
+            // 窗口所在屏与缩放系数：所有尺寸阈值都按此归一化后再比较
+            IntPtr winMon = Native.MonitorOfWindow(hwnd);
+            float scale = winMon != IntPtr.Zero ? Native.GetMonitorScale(winMon) : 1f;
+            if (scale <= 0.01f) scale = 1f;
+            int fw = (int)Math.Round(frame.Width / scale);
+            int fh = (int)Math.Round(frame.Height / scale);
+
             // 无传统标题栏的窗口里，绝大多数是 Electron / 自绘界面的正常主窗口
             // （企业微信、Trae、VS Code、QQ 等），不能一刀切。只过滤同时具备
             // “启动画面 / 幽灵残留窗”特征的：既不能缩放也不能最大化、没有系统菜单，
-            // 且可见尺寸很小（splash 通常 200~500px）。最小化窗口一律先放行。
+            // 且归一化后尺寸很小（splash 通常 200~500 DIP）。最小化窗口一律先放行。
             if (!hasCaption && !minimized)
             {
                 bool sizable = hasThickFrame || hasMaxBox;
-                bool small = frame.Width > 0 && frame.Height > 0
-                             && frame.Width <= 560 && frame.Height <= 400;
+                bool small = fw > 0 && fh > 0 && fw <= SplashMaxW && fh <= SplashMaxH;
                 if (!sizable && small)
                     return true;
                 if (!sizable && !hasSysMenu && title.Length == 0)
@@ -108,17 +133,15 @@ namespace AltTabTerminator
             if (cls.IndexOf("splash", StringComparison.OrdinalIgnoreCase) >= 0)
                 return true;
 
-            if (title.Length == 0 && !appWin && !minimized
-                && frame.Width < 200 && frame.Height < 120)
+            if (title.Length == 0 && !appWin && !minimized && fw < TinyW && fh < TinyH)
                 return true;
 
             // 尺寸异常小的可见顶层窗口（残留小窗），过滤；最小化窗口跳过此检查
-            if (!minimized && frame.Width > 0 && frame.Height > 0
-                && frame.Width < 140 && frame.Height < 80)
+            if (!minimized && fw > 0 && fh > 0 && fw < ResidW && fh < ResidH)
                 return true;
 
             // 只保留鼠标所在显示器上的窗口
-            if (Native.MonitorOfWindow(hwnd) != _targetMonitor)
+            if (winMon != _targetMonitor)
                 return true;
 
             var info = WindowInfo.FromHandle(hwnd);

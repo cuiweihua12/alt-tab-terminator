@@ -279,6 +279,53 @@ namespace AltTabTerminator
         [DllImport("dwmapi.dll")]
         public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
 
+        // ==================== 虚拟桌面（COM） ====================
+
+        [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        public interface IVirtualDesktopManager
+        {
+            [PreserveSig]
+            int IsWindowOnCurrentVirtualDesktop(IntPtr topLevelWindow, out int onCurrentDesktop);
+            [PreserveSig]
+            int GetWindowDesktopId(IntPtr topLevelWindow, out Guid desktopId);
+            [PreserveSig]
+            int MoveWindowToDesktop(IntPtr topLevelWindow, ref Guid desktopId);
+        }
+
+        [ComImport, Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a")]
+        private class VirtualDesktopManagerClass { }
+
+        private static IVirtualDesktopManager _vdm;
+        private static bool _vdmUnavailable;
+
+        /// <summary>
+        /// 窗口是否位于当前虚拟桌面。无法判定时保守返回 true（视为在当前桌面，不过滤），
+        /// 避免在老系统或接口异常时误删正常窗口。
+        /// </summary>
+        public static bool IsWindowOnCurrentVirtualDesktop(IntPtr hwnd)
+        {
+            try
+            {
+                if (_vdm == null && !_vdmUnavailable)
+                {
+                    try { _vdm = (IVirtualDesktopManager)new VirtualDesktopManagerClass(); }
+                    catch { _vdmUnavailable = true; }
+                }
+                if (_vdm == null)
+                    return true;
+
+                int on;
+                if (_vdm.IsWindowOnCurrentVirtualDesktop(hwnd, out on) != 0)
+                    return true;
+                return on != 0;
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
         // ==================== 托管辅助 ====================
 
         public static bool IsDown(int vk)
@@ -492,49 +539,55 @@ namespace AltTabTerminator
         }
 
         /// <summary>
-        /// 把目标窗口切到前台。返回 true 表示前台已经是目标窗口。
+        /// 尝试把目标窗口切到前台（单次，不做任何阻塞等待）。
+        /// 返回值 true 表示前台已经是目标窗口。
         /// 高完整性目标（如点过“显示所有进程”的任务管理器）在本进程普通权限运行时，
         /// 系统 UIPI 会拦截 SetForegroundWindow，需调用方提示“以管理员身份重启”。
+        /// 需要重试时由调用方（UI 线程定时器）另行调度，切勿在本方法内 Sleep——
+        /// 同步等待会阻塞消息泵，正是连续快速切换时“卡一下”的根因。
         /// </summary>
-        public static bool ActivateWindow(IntPtr hwnd, out bool targetElevated)
+        public static bool ActivateWindowOnce(IntPtr hwnd, out bool targetElevated)
         {
             targetElevated = false;
             if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
                 return false;
 
-            bool selfElevated = IsCurrentProcessElevated();
-            if (!selfElevated)
+            if (!IsCurrentProcessElevated())
                 targetElevated = IsWindowProcessElevated(hwnd);
 
             if (IsIconic(hwnd))
                 ShowWindow(hwnd, SW_RESTORE);
 
-            // 第一轮：经典 AttachThreadInput 法，把当前线程的输入队列同时接到
-            // 原前台线程和目标线程上，绕过前台锁定。
-            bool ok = ActivateOnce(hwnd);
+            // 经典 AttachThreadInput 法：把当前线程的输入队列同时接到原前台线程和
+            // 目标线程上，绕过前台锁定。
+            bool ok = ActivateCore(hwnd);
 
-            // 任务管理器 / 部分系统窗口第一次调用会因时序或输入状态竞争而失败，
-            // 稍等一拍再补一次，正好覆盖“必须按两下”的现象。
-            if (!ok)
-            {
-                System.Threading.Thread.Sleep(40);
-                if (IsIconic(hwnd))
-                    ShowWindow(hwnd, SW_RESTORE);
-                ok = ActivateOnce(hwnd);
-            }
-
-            // 最后兜底
+            // 同一拍内的兜底：SwitchToThisWindow 对部分系统窗口比 SetForegroundWindow 更有效
             if (!ok && GetForegroundWindow() != hwnd)
             {
                 try { SwitchToThisWindow(hwnd, true); } catch { }
-                System.Threading.Thread.Sleep(20);
                 ok = GetForegroundWindow() == hwnd;
             }
 
             return ok;
         }
 
-        private static bool ActivateOnce(IntPtr hwnd)
+        /// <summary>最后兜底：只负责把窗口切到前台，不做恢复/附加线程处理，不阻塞。</summary>
+        public static bool ForceActivate(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd))
+                return false;
+            try
+            {
+                if (IsIconic(hwnd))
+                    ShowWindow(hwnd, SW_RESTORE);
+                SwitchToThisWindow(hwnd, true);
+            }
+            catch { }
+            return GetForegroundWindow() == hwnd;
+        }
+
+        private static bool ActivateCore(IntPtr hwnd)
         {
             IntPtr fg = GetForegroundWindow();
             uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, IntPtr.Zero) : 0;

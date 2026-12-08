@@ -72,10 +72,31 @@ namespace AltTabTerminator
             IntPtr hmod = Native.GetModuleHandle(null);
             _kbdProc = KeyboardHook;
             _kbdHook = Native.SetWindowsHookEx(Native.WH_KEYBOARD_LL, _kbdProc, hmod, 0);
+            if (_kbdHook == IntPtr.Zero)
+            {
+                // 钩子没装上，Alt+Tab 会完全没反应；明确提示，避免用户以为程序坏了。
+                AppLog.Write("SetWindowsHookEx(WH_KEYBOARD_LL) 失败，lastError="
+                    + Marshal.GetLastWin32Error());
+                try
+                {
+                    MessageBox.Show(
+                        "键盘钩子安装失败，Alt+Tab 接管将无法工作。\n\n"
+                        + "请尝试：\n"
+                        + "1) 右键以管理员身份运行；\n"
+                        + "2) 退出可能抢占键盘的安全软件后重试。",
+                        "同屏 Alt+Tab 切换器",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch { }
+            }
         }
 
         private IntPtr KeyboardHook(int nCode, IntPtr wParam, IntPtr lParam)
         {
+            // 低级钩子回调绝不能抛异常：异常一旦冒泡回钩子链，Windows 会静默卸载本钩子，
+            // 之后 Alt+Tab 将彻底无响应（只能重启程序）。此处与早期可用版本保持一致，加兜底。
+            try
+            {
             if (nCode >= 0 && !_paused)
             {
                 var data = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
@@ -135,29 +156,9 @@ namespace AltTabTerminator
                     _msg.Post(MsgWindow.WM_APP_PREWARM, 0, 0);
                 }
             }
-            return Native.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
-        }
-
-        private IntPtr MouseHook(int nCode, IntPtr wParam, IntPtr lParam)
-        {
-            if (nCode >= 0 && !_paused)
-            {
-                int msg = wParam.ToInt32();
-                var data = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
-
-                if (msg == Native.WM_LBUTTONDOWN || msg == Native.WM_LBUTTONUP)
-                {
-                    _msg.Post(msg == Native.WM_LBUTTONDOWN ? MsgWindow.WM_APP_LDOWN : MsgWindow.WM_APP_LUP,
-                        data.pt.X, data.pt.Y);
-                }
-                else if (msg == Native.WM_MOUSEWHEEL && _host.IsOpen)
-                {
-                    int delta = (short)((data.mouseData >> 16) & 0xFFFF);
-                    _msg.Post(MsgWindow.WM_APP_WHEEL, delta, 0);
-                    return (IntPtr)1;   // 吞掉滚轮，避免底层窗口跟着滚
-                }
             }
-            return Native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
+            catch { }   // 钩子回调吞掉一切异常，宁可漏一次按键也不能让钩子被系统卸载
+            return Native.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
 
         // ==================== 钩子事件 ====================
@@ -385,9 +386,29 @@ namespace AltTabTerminator
                 _settingsForm.Activate();
                 return;
             }
-            _settingsForm = new SettingsForm(_settings, OnSettingsChanged, OnSettingsVisibility);
-            _settingsForm.Show();
-            _settingsForm.Activate();
+            try
+            {
+                _settingsForm = new SettingsForm(_settings, OnSettingsChanged, OnSettingsVisibility);
+                _settingsForm.Show();
+                _settingsForm.Activate();
+            }
+            catch (Exception ex)
+            {
+                // 之前这里异常会被全局兜底静默吞掉，用户只看到“设置打不开 / 白屏”却不知原因。
+                AppLog.Write("打开设置页失败: " + ex);
+                if (_settingsForm != null)
+                {
+                    try { _settingsForm.Dispose(); } catch { }
+                    _settingsForm = null;
+                }
+                _paused = false;
+                try
+                {
+                    MessageBox.Show("设置窗口打开失败：\n\n" + ex.Message,
+                        "同屏 Alt+Tab 切换器", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch { }
+            }
         }
 
         private void OnSettingsVisibility(bool visible)

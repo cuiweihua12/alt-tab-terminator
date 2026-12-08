@@ -37,6 +37,11 @@ namespace AltTabTerminator
                             s.ScreenNames = new System.Collections.Generic.Dictionary<string, string>();
                         if (s.PanelCornerRadius < 0) s.PanelCornerRadius = 0;
                         if (s.PanelCornerRadius > 24) s.PanelCornerRadius = 24;
+                        // 枚举越界会让设置页里 “ComboBox.SelectedIndex = (int)值” 直接抛异常，
+                        // 表现为“设置页打不开 / 白屏”。统一夹回合法区间。
+                        int cs = (int)s.CardSize; if (cs < 0 || cs > 2) s.CardSize = CardSizePreset.Normal;
+                        int bm = (int)s.BackMode; if (bm < 0 || bm > 2) s.BackMode = PanelBackMode.Opaque;
+                        int tm = (int)s.Theme; if (tm < 0 || tm > 2) s.Theme = ThemeMode.System;
                         return s;
                     }
                 }

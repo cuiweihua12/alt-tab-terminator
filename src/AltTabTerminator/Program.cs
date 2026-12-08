@@ -36,17 +36,7 @@ namespace AltTabTerminator
 
         private static void Log(string tag, Exception ex)
         {
-            try
-            {
-                string path = Path.Combine(Path.GetTempPath(), "AltTabTerminator.log");
-                using (var w = new StreamWriter(path, true))
-                {
-                    w.WriteLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
-                        + " [" + tag + "] "
-                        + (ex != null ? ex.ToString() : "(null)"));
-                }
-            }
-            catch { }
+            AppLog.Write("[" + tag + "] " + (ex != null ? ex.ToString() : "(null)"));
         }
     }
 }

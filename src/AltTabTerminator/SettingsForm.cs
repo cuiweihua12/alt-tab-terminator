@@ -193,7 +193,7 @@ namespace AltTabTerminator
             var lbl = new Label();
             lbl.Text = title;
             lbl.AutoSize = false;
-            lbl.Bounds = new Rectangle(MarginX, _y, ClientSize.Width - 2 * MarginX, 24);
+            lbl.Bounds = new Rectangle(MarginX, _y, 440, 24);
             lbl.Font = new Font(Font, FontStyle.Bold);
             lbl.ForeColor = Color.FromArgb(0x00, 0x5A, 0x9E);
             Controls.Add(lbl);

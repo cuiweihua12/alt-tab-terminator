@@ -369,16 +369,27 @@ namespace AltTabTerminator
             Invalidate(r);
         }
 
+        /// <summary>
+        /// 只失效“内容视口”并异步重绘：卡片绘制已裁剪到视口，视口外不承载任何卡片像素，
+        /// 无需重绘整窗；也刻意不走 RDW_UPDATENOW（同步整窗重绘会造成切换/滚动闪屏）。
+        /// </summary>
+        private void InvalidateView()
+        {
+            if (!IsHandleCreated || ClientSize.Width <= 0) return;
+            Invalidate(new Rectangle(0, ContentTop, ClientSize.Width, Math.Max(1, _viewH)));
+        }
+
         public void SelectIndex(int idx)
         {
             int old = _sel;
             _sel = idx;
             if (EnsureVisible(idx))
             {
-                // 滚动位置改变：必须先整窗重绘 GDI 卡片层（旧位置先被内容底清掉），
-                // 再按新 CardRect 定位 DWM 缩略图层。顺序反了两层会错位（滚到底错乱）。
-                RefreshGlass();
+                // 顺序关键：先让 DWM 收到缩略图新位置，再异步失效 GDI 卡片层，
+                // 两层在同一帧一起提交，避免“GDI 已移、DWM 未移”的一帧错位；
+                // 且只失效内容视口异步重绘，不再同步整窗重绘（RDW_UPDATENOW 会闪）。
                 UpdateThumbnails();
+                InvalidateView();
             }
             else
             {
@@ -478,11 +489,13 @@ namespace AltTabTerminator
         {
             if (_cardW <= 0 || _cardH <= 0) return Rectangle.Empty;
             int r = i / _cols, c = i % _cols;
-            int inRow = Math.Min(_cols, _items.Count - r * _cols);
-            int rowW = inRow * _cardW + (inRow - 1) * _gap;
-            // 有滚动条时以左侧内容区（扣除滚动条槽）为居中基准，避免网格视觉偏左
+            // 所有行共用“完整 _cols 列”的网格宽作为居中基准，最后一行不满列时保持左对齐，
+            // 不再按“本行实际张数”单独居中——否则滚到底时最后一行与上面的行错开，
+            // 视觉上正是“滚动到底部就乱了”。
+            int rowW = _cols * _cardW + (_cols - 1) * _gap;
             int centerW = _maxScroll > 0 ? ClientSize.Width - S(ScrollBarW) : ClientSize.Width;
             int x0 = (centerW - rowW) / 2;
+            if (x0 < _padX) x0 = _padX;
             int x = x0 + c * (_cardW + _gap);
             int y = ContentTop + r * (_cardH + _gap) - _scroll;
             return new Rectangle(x, y, _cardW, _cardH);
@@ -586,7 +599,11 @@ namespace AltTabTerminator
                 var it = _items[i];
                 Rectangle cell = CardThumbRect(i);
                 Rectangle tr = FitTarget(it, cell);
-                bool inView = cell.IntersectsWith(view);
+                // 只有“完整落在内容视口内”的卡片才显示 DWM 实时缩略图。DWM 缩略图是独立
+                // 合成层，不受 GDI 裁剪约束；卡片若只露出一部分，其缩略图会画到视口外的
+                // 边距上并永久残留（滚动时“漂浮”）。故部分越界宁可不显示，由 GDI 侧兜底。
+                bool inView = view.Contains(cell);
+                if (!inView && cell.Height > view.Height) inView = cell.IntersectsWith(view);
 
                 // 最小化窗口、其他虚拟桌面(cloaked)窗口都没有可用的 DWM 实时合成表面：
                 // cloaked 窗口的实时缩略图会被渲染成纯黑（表现为“多出两个空白选项框”），
@@ -664,10 +681,12 @@ namespace AltTabTerminator
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
+            // 内容视口：整块面板里唯一允许承载卡片像素的区域。
+            var view = new Rectangle(0, ContentTop, ClientSize.Width, Math.Max(1, _viewH));
+
             // 非亚克力：铺整块不透明面板底。
-            // 亚克力：外边框距保持纯玻璃（透出桌面）；但内容网格视口铺一层半透同色底，
-            // 作用是滚动时旧位置的卡片有底色可被覆盖（亚克力模式拦了背景擦除，
-            // 不铺这层会留下擦不掉的卡片残影、滚到底两层错位）。卡片本体仍是不透明白底。
+            // 亚克力：外边框距保持纯玻璃（透出桌面）；内容视口铺一层半透同色底，
+            // 用于覆盖滚动/重绘时视口内的旧卡片像素。卡片本体仍是不透明白底。
             if (!_acrylic)
             {
                 using (var b = new SolidBrush(_pal.PanelBack))
@@ -676,11 +695,16 @@ namespace AltTabTerminator
             else if (_items.Count > 0)
             {
                 using (var b = new SolidBrush(GlassContentTint()))
-                    g.FillRectangle(b, 0, ContentTop, ClientSize.Width, _viewH);
+                    g.FillRectangle(b, view);
             }
 
+            // 关键：卡片绘制严格裁剪到内容视口。亚克力模式视口外的上下边距不重绘，
+            // 一旦卡片越界画到那里就永久残留，表现为“滚到底时上一行糊在面板边缘”。
+            var clipState = g.Save();
+            g.SetClip(view, CombineMode.Intersect);
             for (int i = 0; i < _items.Count; i++)
                 DrawCard(g, i);
+            g.Restore(clipState);
 
             DrawScrollBar(g);
 
@@ -927,9 +951,9 @@ namespace AltTabTerminator
             if (_scroll > _maxScroll) _scroll = _maxScroll;
             if (_scroll != old)
             {
-                // 先重绘 GDI 卡片层（含半透内容底，清掉旧位置残影），再同步缩略图层
-                RefreshGlass();
+                // 与 SelectIndex 一致：先定位 DWM 缩略图层，再异步失效内容视口，两层同帧提交。
                 UpdateThumbnails();
+                InvalidateView();
             }
         }
 

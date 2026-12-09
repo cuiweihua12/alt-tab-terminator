@@ -31,6 +31,20 @@ namespace AltTabTerminator
             IntPtr[] exclude, bool showAllVirtualDesktops)
         {
             _targetMonitor = targetMonitor;
+            Run(outList, exclude, showAllVirtualDesktops);
+        }
+
+        /// <summary>枚举所有显示器上的窗口（双屏全显）：targetMonitor 置零，过滤逻辑与单屏完全共用。</summary>
+        public static void CollectAll(List<WindowInfo> outList,
+            IntPtr[] exclude, bool showAllVirtualDesktops)
+        {
+            _targetMonitor = IntPtr.Zero;
+            Run(outList, exclude, showAllVirtualDesktops);
+        }
+
+        private static void Run(List<WindowInfo> outList,
+            IntPtr[] exclude, bool showAllVirtualDesktops)
+        {
             _list = outList;
             _exclude = exclude ?? new IntPtr[0];
             _showAllVirtualDesktops = showAllVirtualDesktops;
@@ -116,10 +130,22 @@ namespace AltTabTerminator
             }
             catch { }
 
-            // DWM 隐藏（UWP 幽灵窗口）
+            // DWM 隐藏（cloaked=2）：既包含 UWP 幽灵窗口，也包含“其他虚拟桌面上的窗口”。
+            // 勾选“显示其他虚拟桌面”时，仅放行确实位于其他虚拟桌面的窗口（否则它会被
+            // 这条 cloaked 检查挡掉，表现为该选项“不太好使”）；
+            // 当前桌面上 cloaked 的窗口仍是幽灵，照旧过滤。
+            bool otherDesktop = false;
             int cloaked;
             if (Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0)
-                return true;
+            {
+                if (!_showAllVirtualDesktops)
+                    return true;
+                if (Native.IsWindowOnCurrentVirtualDesktop(hwnd))
+                    return true;
+                // 确属其他虚拟桌面的窗口：放行但打标。cloaked 窗口仍由 DWM 合成，面板侧同样可注册
+                // DWM 实时缩略图；仅 DWM 失败时才退回静态快照。
+                otherDesktop = true;
+            }
 
             string cls = Native.GetClassNameOf(hwnd);
             if (cls == "Progman" || cls == "WorkerW"
@@ -140,11 +166,12 @@ namespace AltTabTerminator
             if (!minimized && fw > 0 && fh > 0 && fw < ResidW && fh < ResidH)
                 return true;
 
-            // 只保留鼠标所在显示器上的窗口
-            if (winMon != _targetMonitor)
+            // 只保留目标显示器上的窗口；_targetMonitor 为 Zero 表示全部屏，跳过该过滤
+            if (_targetMonitor != IntPtr.Zero && winMon != _targetMonitor)
                 return true;
 
             var info = WindowInfo.FromHandle(hwnd);
+            info.IsOtherDesktop = otherDesktop;
             if (string.IsNullOrEmpty(info.Title))
                 info.Title = string.IsNullOrEmpty(info.AppName) ? "（无标题窗口）" : info.AppName;
 

@@ -11,23 +11,55 @@ namespace AltTabTerminator
         // ---- 键盘钩子 ----
         public const int WH_KEYBOARD_LL = 13;
 
+        // KBDLLHOOKSTRUCT.flags：该事件发生时 Alt 处于按下状态
+        public const int LLKHF_ALTDOWN = 0x20;
+
         public const int WM_KEYDOWN = 0x0100;
         public const int WM_KEYUP = 0x0101;
         public const int WM_SYSKEYDOWN = 0x0104;
         public const int WM_SYSKEYUP = 0x0105;
         public const int WM_CANCELMODE = 0x001F;
+        public const int WM_ERASEBKGND = 0x0014;
+        public const int WM_CLOSE = 0x0010;
 
         public const int VK_TAB = 0x09;
         public const int VK_SHIFT = 0x10;
+        public const int VK_LSHIFT = 0xA0;
+        public const int VK_RSHIFT = 0xA1;
         public const int VK_MENU = 0x12;
         public const int VK_ESCAPE = 0x1B;
         public const int VK_LMENU = 0xA4;
         public const int VK_RMENU = 0xA5;
+        public const int VK_1 = 0x31;
+        public const int VK_9 = 0x39;
+        public const int VK_OEM_3 = 0xC0;   // ` ~ 键（Tab 上方）
+        public const int VK_V = 0x56;       // V 键（临时切换虚拟桌面范围）
+        public const int VK_W = 0x57;       // W 键（默认关闭选中窗口）
+        public const int VK_CONTROL = 0x11; // 修饰键识别（钩子自记状态）
+        public const int VK_LCONTROL = 0xA2;
+        public const int VK_RCONTROL = 0xA3;
+        public const int VK_LWIN = 0x5B;
+        public const int VK_RWIN = 0x5C;
+        // 方向键 / 翻页键（面板打开时用于移动选择并滚动）
+        public const int VK_PRIOR = 0x21;   // PageUp
+        public const int VK_NEXT = 0x22;    // PageDown
+        public const int VK_END = 0x23;
+        public const int VK_HOME = 0x24;
+        public const int VK_LEFT = 0x25;
+        public const int VK_UP = 0x26;
+        public const int VK_RIGHT = 0x27;
+        public const int VK_DOWN = 0x28;
 
         // ---- 窗口样式 / 常量 ----
         public const int SW_RESTORE = 9;
 
         public const uint MONITOR_DEFAULTTONEAREST = 2;
+
+        // ---- 虚拟屏系统度量 ----
+        public const int SM_XVIRTUALSCREEN = 76;
+        public const int SM_YVIRTUALSCREEN = 77;
+        public const int SM_CXVIRTUALSCREEN = 78;
+        public const int SM_CYVIRTUALSCREEN = 79;
 
         public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
@@ -42,6 +74,9 @@ namespace AltTabTerminator
 
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
         public const int DWMWA_CLOAKED = 14;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWCP_DEFAULT = 0;
+        public const int DWMWCP_ROUND = 2;
 
         public const int WM_GETICON = 0x007F;
         public const int ICON_SMALL = 0;
@@ -77,6 +112,19 @@ namespace AltTabTerminator
             public int flags;
             public int time;
             public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int ptX;
+            public int ptY;
+            public uint lPrivate;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -140,6 +188,21 @@ namespace AltTabTerminator
         [DllImport("user32.dll")]
         public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
 
+        // ---- 低级钩子消息泵（钩子必须跑在带消息循环的专用线程上）----
+        [DllImport("user32.dll")]
+        public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        public static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        public const uint WM_QUIT = 0x0012;
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr GetModuleHandle(string lpModuleName);
 
@@ -154,6 +217,9 @@ namespace AltTabTerminator
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorPos(out POINT lpPoint);
+
+        [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
 
         [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
@@ -197,12 +263,26 @@ namespace AltTabTerminator
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentProcessId();
+
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
             int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        public const uint RDW_INVALIDATE = 0x0001;
+        public const uint RDW_ERASE = 0x0004;
+        public const uint RDW_UPDATENOW = 0x0100;
+        public const uint RDW_ALLCHILDREN = 0x0080;
 
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
@@ -279,6 +359,20 @@ namespace AltTabTerminator
         [DllImport("dwmapi.dll")]
         public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
 
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+        /// <summary>Win11：交给系统绘制顶层窗口圆角；老版本返回失败，调用方忽略即可。</summary>
+        public static bool TrySetSystemRoundCorner(IntPtr hwnd)
+        {
+            try
+            {
+                int v = DWMWCP_ROUND;
+                return DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref v, sizeof(int)) == 0;
+            }
+            catch { return false; }
+        }
+
         // ==================== 虚拟桌面（COM） ====================
 
         [ComImport, Guid("a5cd92ff-29be-454c-8d04-d82879fb3f1b")]
@@ -333,6 +427,16 @@ namespace AltTabTerminator
             return (GetAsyncKeyState(vk) & 0x8000) != 0;
         }
 
+        /// <summary>
+        /// 请求关闭窗口：向目标发 WM_CLOSE，与用户点该窗口自己的关闭按钮等效。
+        /// 目标若有未保存内容，会照常弹出它自己的确认框，这里不越权处理。
+        /// </summary>
+        public static void RequestClose(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+            try { PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
+        }
+
         /// <summary>取窗口图标（不销毁原始句柄）。</summary>
         public static Icon GetWindowIcon(IntPtr hwnd)
         {
@@ -372,6 +476,44 @@ namespace AltTabTerminator
             var sb = new StringBuilder(256);
             GetClassName(hwnd, sb, sb.Capacity);
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// 列出本进程全部顶层窗口与 message-only 窗口的窗口类名。
+        /// 用于排查 Win32 1410（ERROR_CLASS_ALREADY_EXISTS）：同一进程内窗口类名必须唯一，
+        /// 出现重名或异常类名即可定位到重复注册的来源。
+        /// </summary>
+        public static string DumpOwnWindowClasses()
+        {
+            uint me = GetCurrentProcessId();
+            var sb = new StringBuilder();
+            int count = 0;
+
+            Action<IntPtr> add = delegate(IntPtr h)
+            {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid != me) return;
+                count++;
+                sb.Append("  #").Append(count)
+                  .Append(" class=\"").Append(GetClassNameOf(h)).Append("\"")
+                  .Append(" hwnd=0x").Append(h.ToInt64().ToString("X"))
+                  .Append(" title=\"").Append(GetWindowTextOf(h)).Append("\"").Append("\n");
+            };
+
+            EnumWindows(delegate(IntPtr h, IntPtr l) { add(h); return true; }, IntPtr.Zero);
+
+            // message-only 窗口不在 EnumWindows 结果里，单独遍历 HWND_MESSAGE 的子窗口
+            IntPtr child = IntPtr.Zero;
+            while (true)
+            {
+                child = FindWindowEx(HWND_MESSAGE, child, null, null);
+                if (child == IntPtr.Zero) break;
+                add(child);
+            }
+
+            if (count == 0) return "(未枚举到本进程窗口)";
+            return "共 " + count + " 个窗口：\n" + sb;
         }
 
         public static Rectangle ToRectangle(RECT r)

@@ -37,9 +37,9 @@ namespace AltTabTerminator
                 HeaderHint = Color.FromArgb(168, 168, 168),
                 CardBack = Color.FromArgb(45, 45, 45),
                 CardBorder = Color.FromArgb(96, 96, 96),
-                SelCardBack = Color.FromArgb(40, 88, 122),
-                SelBorder = Color.FromArgb(110, 210, 255),
-                Glow = Color.FromArgb(110, 90, 200, 255),
+                SelCardBack = Color.FromArgb(36, 96, 138),
+                SelBorder = Color.FromArgb(126, 216, 255),
+                Glow = Color.FromArgb(255, 120, 205, 255),
                 TextColor = Color.FromArgb(255, 255, 255),
                 SubTextColor = Color.FromArgb(178, 178, 178),
                 BadgeBack = Color.FromArgb(64, 64, 64),
@@ -61,9 +61,9 @@ namespace AltTabTerminator
                 HeaderHint = Color.FromArgb(110, 114, 120),
                 CardBack = Color.FromArgb(255, 255, 255),
                 CardBorder = Color.FromArgb(178, 184, 192),
-                SelCardBack = Color.FromArgb(210, 238, 255),
-                SelBorder = Color.FromArgb(0, 96, 184),
-                Glow = Color.FromArgb(96, 0, 100, 200),
+                SelCardBack = Color.FromArgb(214, 240, 255),
+                SelBorder = Color.FromArgb(0, 120, 215),
+                Glow = Color.FromArgb(255, 0, 130, 220),
                 TextColor = Color.FromArgb(28, 30, 34),
                 SubTextColor = Color.FromArgb(110, 114, 120),
                 BadgeBack = Color.FromArgb(226, 229, 234),
@@ -142,6 +142,20 @@ namespace AltTabTerminator
         private readonly Font _badgeFont;
 
         public event Action<IntPtr> RowActivated;
+
+        /// <summary>当前网格列数（供键盘按行/按页导航）。</summary>
+        public int Cols { get { return _cols < 1 ? 1 : _cols; } }
+
+        /// <summary>视口内可见的完整行数（供键盘按页导航）。</summary>
+        public int VisibleRows
+        {
+            get
+            {
+                if (_rowStep <= 0) return 1;
+                int r = _viewH / _rowStep;
+                return r < 1 ? 1 : r;
+            }
+        }
 
         public ThumbnailPanel()
         {
@@ -326,14 +340,18 @@ namespace AltTabTerminator
             return s <= 0.01f ? 1f : s;
         }
 
-        /// <summary>只失效单张卡片区域（含发光外扩），用于选中变化时局部重绘，避免整窗闪屏。</summary>
+        /// <summary>
+        /// 只失效单张卡片自身矩形，用于选中变化时局部重绘，避免整窗闪屏。
+        /// 关键：亚克力模式下面板缝隙不会被重绘，卡片的所有绘制（填充/描边/发光/角标）
+        /// 都必须严格落在 CardRect 内；一旦画到卡片外，那块像素永远擦不掉，
+        /// 就表现为“鼠标划过 / Tab 切过后描边一直留在原地”。所以这里绝不外扩。
+        /// </summary>
         private void InvalidateCard(int i)
         {
             if (i < 0 || i >= _items.Count) return;
             var r = CardRect(i);
             if (r.IsEmpty) return;
-            int g = S(8);
-            Invalidate(Rectangle.FromLTRB(r.Left - g, r.Top - g, r.Right + g, r.Bottom + g));
+            Invalidate(r);
         }
 
         public void SelectIndex(int idx)
@@ -457,11 +475,13 @@ namespace AltTabTerminator
             int top = r * _rowStep;
             int bottom = top + _cardH;
             if (top < _scroll)
-                _scroll = Math.Max(0, top);                       // 整行顶到视口上沿
+                _scroll = Math.Max(0, top);
             else if (bottom > _scroll + _viewH)
-                _scroll = Math.Min(_maxScroll, bottom - _viewH);  // 整行落进视口下沿
-            // 行吸附：始终对齐到整行，保证半行卡片不会露出
-            _scroll = Math.Min(_maxScroll, (_scroll / _rowStep) * _rowStep);
+                _scroll = bottom - _viewH;
+            // 自由滚动，不做“行吸附取整”：否则当 maxScroll 不是 rowStep 整数倍时
+            // 会被取整回退，最后一行的下半截永远滚不出来（表现为“最下边滚动不了”）。
+            if (_scroll < 0) _scroll = 0;
+            if (_scroll > _maxScroll) _scroll = _maxScroll;
             return _scroll != old;
         }
 
@@ -653,16 +673,19 @@ namespace AltTabTerminator
             if (card.Bottom < ContentTop - 10 || card.Top > ClientSize.Height) return;
 
             bool sel = (i == _sel);
-            if (sel) DrawGlow(g, card);
 
+            // 卡片的一切绘制都严格限制在 card 矩形内：亚克力模式下面板缝隙不会被重绘，
+            // 任何越界像素都会变成“选中描边贴在原地不消失”的残影。
             using (var path = RoundedRect(card, S(RadiusCard)))
             {
                 using (var b = new SolidBrush(sel ? _pal.SelCardBack : _pal.CardBack))
                     g.FillPath(b, path);
-                float borderW = sel ? Math.Max(2.5f, 2.5f * _scale) : Math.Max(1.2f, 1.2f * _scale);
-                using (var pen = new Pen(sel ? _pal.SelBorder : _pal.CardBorder, borderW))
-                    g.DrawPath(pen, path);
             }
+
+            if (sel)
+                DrawSelection(g, card);
+            else
+                DrawCardOutline(g, card, _pal.CardBorder, Math.Max(1.2f, 1.2f * _scale));
 
             var cell = CardThumbRect(i);
             using (var b = new SolidBrush(_pal.ThumbBack))
@@ -753,16 +776,49 @@ namespace AltTabTerminator
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
-        private void DrawGlow(Graphics g, Rectangle card)
+        /// <summary>普通卡片描边：向内收边绘制，线宽完整落在卡片矩形内，不越界留残影。</summary>
+        private void DrawCardOutline(Graphics g, Rectangle card, Color color, float width)
         {
-            int spread = S(6);
-            for (int k = spread; k >= 1; k--)
+            int inset = (int)Math.Ceiling(width / 2f) + 1;
+            var r = Rectangle.Inflate(card, -inset, -inset);
+            if (r.Width <= 0 || r.Height <= 0) r = card;
+            int rad = Math.Max(1, S(RadiusCard) - inset);
+            using (var path = RoundedRect(r, rad))
+            using (var pen = new Pen(color, width))
+                g.DrawPath(pen, path);
+        }
+
+        /// <summary>
+        /// 选中态：贴边内发光 + 亮色内描边 + 顶部高亮条。
+        /// 全部绘制都在 card 矩形内部完成，局部重绘时能被整块擦掉，不会残留描边。
+        /// </summary>
+        private void DrawSelection(Graphics g, Rectangle card)
+        {
+            // 1) 贴边内发光：由外向内数道渐隐描边，营造“发光”观感但不越界
+            int glowMax = Math.Max(3, S(7));
+            for (int k = glowMax; k >= 1; k--)
             {
-                var r = new Rectangle(card.X - k, card.Y - k, card.Width + k * 2, card.Height + k * 2);
-                using (var path = RoundedRect(r, S(RadiusCard) + k))
-                using (var pen = new Pen(_pal.Glow, Math.Max(1.4f, 1.6f * _scale)))
+                var r = Rectangle.Inflate(card, -k, -k);
+                if (r.Width <= 2 || r.Height <= 2) break;
+                int a = (int)(150.0 * (1.0 - (double)k / (glowMax + 1)));
+                if (a <= 0) continue;
+                var c = _pal.Glow;
+                using (var path = RoundedRect(r, Math.Max(1, S(RadiusCard) - k)))
+                using (var pen = new Pen(Color.FromArgb(a, c.R, c.G, c.B), Math.Max(1f, 1.5f * _scale)))
                     g.DrawPath(pen, path);
             }
+
+            // 2) 亮色内描边
+            DrawCardOutline(g, card, _pal.SelBorder, Math.Max(2f, 2f * _scale));
+
+            // 3) 顶部高亮条：一眼可辨的选中标记
+            int barH = Math.Max(2, S(3));
+            int sideInset = Math.Max(S(RadiusCard), S(12));
+            var bar = new Rectangle(card.X + sideInset, card.Y + Math.Max(1, S(2)),
+                Math.Max(1, card.Width - sideInset * 2), barH);
+            using (var path = RoundedRect(bar, barH / 2))
+            using (var b = new SolidBrush(_pal.SelBorder))
+                g.FillPath(b, path);
         }
 
         private static Rectangle FitInside(Size src, Rectangle dest)
@@ -821,13 +877,15 @@ namespace AltTabTerminator
             base.OnMouseWheel(e);
             if (_maxScroll <= 0 || _rowStep <= 0) return;
             int old = _scroll;
+            // 自由滚动：直接按行步进并夹到 [0, maxScroll]，保证能滚到最后一行。
             _scroll -= Math.Sign(e.Delta) * _rowStep;
             if (_scroll < 0) _scroll = 0;
             if (_scroll > _maxScroll) _scroll = _maxScroll;
-            // 行吸附：保证卡片整行显示，半行不露在内容区边缘
-            _scroll = Math.Min(_maxScroll, (_scroll / _rowStep) * _rowStep);
-            if (_scroll != old) UpdateThumbnails();
-            RefreshGlass();
+            if (_scroll != old)
+            {
+                UpdateThumbnails();
+                RefreshGlass();
+            }
         }
 
         protected override void OnMouseClick(MouseEventArgs e)

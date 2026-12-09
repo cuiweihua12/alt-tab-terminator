@@ -59,7 +59,7 @@ namespace AltTabTerminator
 
             BuildTray();
 
-            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit);
+            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit, OnNav);
             _panel = new ThumbnailPanel();
             _panel.RowActivated += OnRowActivated;
             _panel.Configure(_cfg, _scopeAll);
@@ -138,7 +138,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v11\n\n" +
+                "同屏 Alt+Tab 切换器 v12\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
@@ -146,6 +146,7 @@ namespace AltTabTerminator
                 "· 按住 Alt 按数字 1~9：直选对应窗口\n" +
                 "· 按住 Alt 按 `（Tab 上方）：当前屏 / 全部屏\n" +
                 "· 按住 Alt 按 V：是否包含其他虚拟桌面的窗口\n" +
+                "· 方向键 / PageUp、PageDown：移动选择并滚动\n" +
                 "· 滚轮：窗口较多时滚动\n" +
                 "· Esc：取消；松开 Alt：切到选中窗口\n\n" +
                 "更多选项见托盘菜单「设置」。",
@@ -242,6 +243,28 @@ namespace AltTabTerminator
                         {
                             _inst._msg.Post(MsgWindow.WM_APP_DIGIT, vk - Native.VK_1 + 1, 0);
                             return new IntPtr(1);
+                        }
+
+                        // 方向键 / PageUp / PageDown / Home / End（面板打开时）：移动选择并自动滚动
+                        if (isDown && _inst._open && Native.IsDown(Native.VK_MENU))
+                        {
+                            int nav = 0;
+                            switch (vk)
+                            {
+                                case Native.VK_LEFT: nav = 1; break;
+                                case Native.VK_RIGHT: nav = 2; break;
+                                case Native.VK_UP: nav = 3; break;
+                                case Native.VK_DOWN: nav = 4; break;
+                                case Native.VK_PRIOR: nav = 5; break;
+                                case Native.VK_NEXT: nav = 6; break;
+                                case Native.VK_HOME: nav = 7; break;
+                                case Native.VK_END: nav = 8; break;
+                            }
+                            if (nav != 0)
+                            {
+                                _inst._msg.Post(MsgWindow.WM_APP_NAV, nav, 0);
+                                return new IntPtr(1);
+                            }
                         }
 
                         // Esc：取消
@@ -374,6 +397,29 @@ namespace AltTabTerminator
             int idx = n1based - 1;
             if (idx < 0 || idx >= _items.Count) return;
             _sel = idx;
+            TrySelect(_sel);
+        }
+
+        /// <summary>方向键 / 翻页键：移动选择，面板会自动把选中项滚进视野。</summary>
+        private void OnNav(int action)
+        {
+            if (!_open || _panel == null) return;
+            int n = _items.Count;
+            if (n == 0) return;
+            int cols = Math.Max(1, _panel.Cols);
+            int page = Math.Max(1, cols * Math.Max(1, _panel.VisibleRows));
+            switch (action)
+            {
+                case 1: _sel = (_sel - 1 + n) % n; break;            // 左：上一个
+                case 2: _sel = (_sel + 1) % n; break;                // 右：下一个
+                case 3: _sel = Math.Max(0, _sel - cols); break;      // 上：上一行
+                case 4: _sel = Math.Min(n - 1, _sel + cols); break;  // 下：下一行
+                case 5: _sel = Math.Max(0, _sel - page); break;      // PageUp
+                case 6: _sel = Math.Min(n - 1, _sel + page); break;  // PageDown
+                case 7: _sel = 0; break;                             // Home
+                case 8: _sel = n - 1; break;                         // End
+                default: return;
+            }
             TrySelect(_sel);
         }
 

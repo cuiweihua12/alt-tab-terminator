@@ -28,6 +28,15 @@ namespace AltTabTerminator
         public const int VK_9 = 0x39;
         public const int VK_OEM_3 = 0xC0;   // ` ~ 键（Tab 上方）
         public const int VK_V = 0x56;       // V 键（临时切换虚拟桌面范围）
+        // 方向键 / 翻页键（面板打开时用于移动选择并滚动）
+        public const int VK_PRIOR = 0x21;   // PageUp
+        public const int VK_NEXT = 0x22;    // PageDown
+        public const int VK_END = 0x23;
+        public const int VK_HOME = 0x24;
+        public const int VK_LEFT = 0x25;
+        public const int VK_UP = 0x26;
+        public const int VK_RIGHT = 0x27;
+        public const int VK_DOWN = 0x28;
 
         // ---- 窗口样式 / 常量 ----
         public const int SW_RESTORE = 9;

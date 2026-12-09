@@ -275,9 +275,8 @@ namespace AltTabTerminator
 
         /// <summary>
         /// 只失效单张卡片自身矩形，用于选中变化时局部重绘，避免整窗闪屏。
-        /// 关键：亚克力模式下面板缝隙不会被重绘，卡片的所有绘制（填充/描边/发光/角标）
-        /// 都必须严格落在 CardRect 内；一旦画到卡片外，那块像素永远擦不掉，
-        /// 就表现为“鼠标划过 / Tab 切过后描边一直留在原地”。所以这里绝不外扩。
+        /// 卡片的所有绘制（填充/描边/发光/角标）都必须严格落在 CardRect 内，
+        /// 越界像素不产生，避免出现残留。所以这里绝不外扩。
         /// </summary>
         private void InvalidateCard(int i)
         {
@@ -881,7 +880,7 @@ namespace AltTabTerminator
                 _sel = i;
                 InvalidateCard(old);
                 InvalidateCard(i);
-                // 不调用 Update()：单缓冲（亚克力）下同步重绘会造成“切换时闪一下”，改异步交给消息泵。
+                // 只做局部失效，交给消息泵合并重绘，避免同步重绘造成“切换时闪一下”。
             }
         }
 

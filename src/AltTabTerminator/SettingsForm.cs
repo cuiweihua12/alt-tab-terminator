@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
@@ -90,6 +90,7 @@ namespace AltTabTerminator
         private int _hkScopeMods, _hkScopeKey;
         private int _hkVdMods, _hkVdKey;
         private Label _hotkeyStatus;
+        private readonly TextBox[] _hkBoxes = new TextBox[4];   // 四个动作的录制框，便于“恢复默认”时同步文本
 
         private SettingsForm(AppSettings settings, Action onApplied)
         {
@@ -169,9 +170,14 @@ namespace AltTabTerminator
             btnApply.Click += (s, e) => { Commit(); };
             btnCancel.Click += (s, e) => { Close(); };
 
+            // 左下角「恢复默认」：一键把全部设置恢复为程序默认值并立即保存生效
+            var btnReset = new Button { Text = "恢复默认", Width = btnW + 10, Height = btnH, Left = pad, Top = btnTop };
+            btnReset.Click += (s, e) => OnResetDefaults();
+
             Controls.Add(btnOk);
             Controls.Add(btnApply);
             Controls.Add(btnCancel);
+            Controls.Add(btnReset);
             AcceptButton = btnOk;
             CancelButton = btnCancel;
 
@@ -298,10 +304,10 @@ namespace AltTabTerminator
             g.Controls.Add(hint);
 
             int labelW = 156, boxW = 160, rowH = 30, y = 42;
-            MakeHotkeyRow(g, "打开 / 切换窗口", y, labelW, boxW, HK_SWITCH, _hkSwitchMods, _hkSwitchKey); y += rowH;
-            MakeHotkeyRow(g, "关闭选中窗口", y, labelW, boxW, HK_CLOSE, _hkCloseMods, _hkCloseKey); y += rowH;
-            MakeHotkeyRow(g, "切换显示范围", y, labelW, boxW, HK_SCOPE, _hkScopeMods, _hkScopeKey); y += rowH;
-            MakeHotkeyRow(g, "切换虚拟桌面范围", y, labelW, boxW, HK_VD, _hkVdMods, _hkVdKey); y += rowH;
+            _hkBoxes[HK_SWITCH] = MakeHotkeyRow(g, "打开 / 切换窗口", y, labelW, boxW, HK_SWITCH, _hkSwitchMods, _hkSwitchKey); y += rowH;
+            _hkBoxes[HK_CLOSE] = MakeHotkeyRow(g, "关闭选中窗口", y, labelW, boxW, HK_CLOSE, _hkCloseMods, _hkCloseKey); y += rowH;
+            _hkBoxes[HK_SCOPE] = MakeHotkeyRow(g, "切换显示范围", y, labelW, boxW, HK_SCOPE, _hkScopeMods, _hkScopeKey); y += rowH;
+            _hkBoxes[HK_VD] = MakeHotkeyRow(g, "切换虚拟桌面范围", y, labelW, boxW, HK_VD, _hkVdMods, _hkVdKey); y += rowH;
 
             _hotkeyStatus = new Label
             {
@@ -391,6 +397,50 @@ namespace AltTabTerminator
         private void WarnHotkey(string msg)
         {
             if (_hotkeyStatus != null) _hotkeyStatus.Text = msg;
+        }
+
+        /// <summary>把一份设置的值同步到界面控件（“恢复默认”时复用）。</summary>
+        private void ApplyToControls(AppSettings s)
+        {
+            _cardSize.SelectedIndex = Math.Max(0, Math.Min(2, (int)s.CardSize));
+            _theme.SelectedIndex = Math.Max(0, Math.Min(2, (int)s.Theme));
+            _badges.Checked = s.ShowNumberBadges;
+            _subtitle.Checked = s.ShowAppSubtitle;
+            _scopeAll.Checked = s.ScopeAllMonitors;
+            _allVd.Checked = s.ShowAllVirtualDesktops;
+            _startup.Checked = s.RunAtStartup;
+
+            _hkSwitchMods = s.SwitchMods; _hkSwitchKey = s.SwitchKey;
+            _hkCloseMods = s.CloseMods; _hkCloseKey = s.CloseKey;
+            _hkScopeMods = s.ScopeMods; _hkScopeKey = s.ScopeKey;
+            _hkVdMods = s.VdMods; _hkVdKey = s.VdKey;
+
+            SyncHotkeyBox(HK_SWITCH, _hkSwitchMods, _hkSwitchKey);
+            SyncHotkeyBox(HK_CLOSE, _hkCloseMods, _hkCloseKey);
+            SyncHotkeyBox(HK_SCOPE, _hkScopeMods, _hkScopeKey);
+            SyncHotkeyBox(HK_VD, _hkVdMods, _hkVdKey);
+
+            if (_hotkeyStatus != null) _hotkeyStatus.Text = "";
+        }
+
+        private void SyncHotkeyBox(int action, int mods, int vk)
+        {
+            var box = _hkBoxes[action];
+            if (box != null) box.Text = HotkeySpec.Describe(mods, vk);
+        }
+
+        /// <summary>「恢复默认」：确认后把全部设置恢复为程序默认值并立即保存生效。</summary>
+        private void OnResetDefaults()
+        {
+            var dr = MessageBox.Show(this,
+                "将把外观、切换范围、快捷键和常规设置全部恢复为默认值。\n"
+                + "快捷键默认：切换窗口 Alt+Tab、关闭窗口 Alt+W、切换显示范围 Alt+`、切换虚拟桌面范围 Alt+V。\n\n"
+                + "确定要恢复默认并立即生效吗？",
+                "恢复默认设置", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
+            if (dr != DialogResult.OK) return;
+
+            ApplyToControls(new AppSettings());
+            Commit();
         }
 
         /// <summary>把控件值写回设置并持久化 / 应用。返回是否成功。</summary>

@@ -95,7 +95,7 @@ namespace AltTabTerminator
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 462);
+            ClientSize = new Size(440, 486);
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -115,7 +115,7 @@ namespace AltTabTerminator
             var grpScope = new GroupBox
             {
                 Text = "切换范围",
-                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 118)
+                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 142)
             };
             BuildScopeGroup(grpScope, out _allVd, out _scopeAll);
             Controls.Add(grpScope);
@@ -224,11 +224,15 @@ namespace AltTabTerminator
                 Checked = _settings.ShowAllVirtualDesktops
             };
 
+            // 长提示两行显示：AutoSize+WordBreak 让 Label 按宽度自动折行并撑足高度
             var hint = new Label
             {
                 Text = "提示：面板打开时按住 Alt 再按 `（Tab 上方）可临时在“当前屏 / 全部屏”之间切换。",
-                Left = 14, Top = 88, Width = g.Width - 28, Height = 24,
-                ForeColor = Color.Gray
+                Left = 14, Top = 88, Width = g.Width - 28,
+                ForeColor = Color.Gray,
+                AutoSize = true,
+                MaximumSize = new Size(g.Width - 28, 0),
+                UseCompatibleTextRendering = true
             };
 
             g.Controls.Add(scopeAll);

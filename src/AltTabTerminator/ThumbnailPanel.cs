@@ -77,7 +77,7 @@ namespace AltTabTerminator
     }
 
     /// <summary>
-    /// 切换面板：圆角卡片，按 16:9 网格自适应排列；顶部有标题栏（作用域/计数/按键提示），
+    /// 切换面板：圆角卡片，固定尺寸按 16:9 网格排列，窗口多了换行、行吸附滚动；无标题栏。
     /// 卡片底部显示图标+标题(+应用名副标题)，左上角可显示 1..9 序号角标。
     /// 缩略图用 DWM 实时缩略图、最小化窗口用静态快照回退。所有尺寸按目标显示器 DPI 缩放。
     /// 这是 v2 稳定面板的增量美化版：保留缩略图池化、悬停装弹、滚轮滚动等经过验证的机制。
@@ -87,7 +87,7 @@ namespace AltTabTerminator
         // ---- 布局基准（单位 DIP，96 DPI）----
         private const int BasePad = 22;
         private const int BaseGap = 14;
-        private const int HeaderH = 40;          // 顶部标题栏高度
+        private const int ScrollBarW = 10;       // 右侧细滚动条宽度(DIP)
         private const int MinCardW = 140;
         private const int BasePanelMaxW = 2000;
         private const int IconSize = 16;
@@ -123,11 +123,11 @@ namespace AltTabTerminator
         private Point _anchorMouse;
 
         private float _scale = 1f;
-        private int _padX, _padY, _gap, _headerH;
-        private int _cardW, _cardH, _infoStripH;
+        private int _padX, _padY, _gap;
+        private int _cardW, _cardH, _infoStripH, _rowStep;
         private int _cols = 1, _rows = 1;
         private int _panelW, _panelH;
-        private int _contentH;
+        private int _contentH, _viewH;
         private int _scroll;
         private int _maxScroll;
 
@@ -137,8 +137,6 @@ namespace AltTabTerminator
 
         private readonly Font _titleFont;
         private readonly Font _subFont;
-        private readonly Font _headerFont;
-        private readonly Font _hintFont;
         private readonly Font _badgeFont;
 
         public event Action<IntPtr> RowActivated;
@@ -158,8 +156,6 @@ namespace AltTabTerminator
 
             _titleFont = new Font(PickFamily(), 10.5f, FontStyle.Regular, GraphicsUnit.Point);
             _subFont = new Font(PickFamily(), 8.25f, FontStyle.Regular, GraphicsUnit.Point);
-            _headerFont = new Font(PickFamily(), 11f, FontStyle.Bold, GraphicsUnit.Point);
-            _hintFont = new Font(PickFamily(), 8.25f, FontStyle.Regular, GraphicsUnit.Point);
             _badgeFont = new Font(PickFamily(), 8.5f, FontStyle.Bold, GraphicsUnit.Point);
         }
 
@@ -325,7 +321,7 @@ namespace AltTabTerminator
         public void SelectIndex(int idx)
         {
             _sel = idx;
-            EnsureVisible(idx);
+            if (EnsureVisible(idx)) UpdateThumbnails();
             RefreshGlass();
         }
 
@@ -338,10 +334,10 @@ namespace AltTabTerminator
 
         private void ComputeLayout(Rectangle work, int n)
         {
+            n = Math.Max(1, n);
             _padX = S(BasePad);
             _padY = S(BasePad);
             _gap = S(BaseGap);
-            _headerH = S(HeaderH);
 
             var preset = _cfg != null ? _cfg.CardSize : CardSizePreset.Normal;
             int baseCardW = CardBaseWidth(preset);
@@ -350,55 +346,48 @@ namespace AltTabTerminator
             int infoDip = sub ? 46 : 30;
             _infoStripH = S(infoDip);
 
-            int maxW = Math.Min(S(BasePanelMaxW), (int)Math.Round(work.Width * 0.90));
+            // 固定卡片尺寸：不再随窗口数量缩小，多了就换行
+            _cardW = S(baseCardW);
+            _cardH = _cardW * 9 / 16;
+            _rowStep = _cardH + _gap;
+
+            // 面板上限
+            int maxW = Math.Min(S(BasePanelMaxW), (int)Math.Round(work.Width * 0.94));
             maxW = Math.Max(maxW, S(400));
-            int maxH = Math.Max(S(220), (int)Math.Round(work.Height * 0.66));
+            int maxH = Math.Max(S(220), (int)Math.Round(work.Height * 0.82));
 
-            // 内容区在标题栏下方
+            // 可用内容宽（先按无滚动条估算，列数定下来后若超出高度再为滚动条让位）
             int availW = Math.Max(S(200), maxW - _padX * 2);
-            int availH = Math.Max(S(120), maxH - _padY * 2 - _headerH);
+            int availH = Math.Max(S(120), maxH - _padY * 2);
 
-            int maxCardW = S(baseCardW);
-            int minCardW = S(MinCardW);
+            _cols = Math.Max(1, (availW + _gap) / (_cardW + _gap));
+            _rows = (n + _cols - 1) / _cols;
+            _contentH = _rows * _cardH + (_rows - 1) * _gap;
 
-            int bestCols = 0, bestRows = 0, bestCardW = 0;
-            for (int rows = 1; rows <= n; rows++)
+            int sbW = S(ScrollBarW);
+            if (_contentH > availH)
             {
-                int cols = (n + rows - 1) / rows;
-                int cw = (availW - (cols - 1) * _gap) / cols;
-                if (cw > maxCardW) cw = maxCardW;
-                if (cw < 1) cw = 1;
-                int ch = cw * 9 / 16;
-                int needH = rows * ch + (rows - 1) * _gap;
-                int needW = cols * cw + (cols - 1) * _gap;
-                if (needW <= availW && needH <= availH && cw > bestCardW)
+                // 需要滚动：右侧让出滚动条，重新算列数
+                int availW2 = Math.Max(S(200), maxW - _padX * 2 - sbW);
+                int cols2 = Math.Max(1, (availW2 + _gap) / (_cardW + _gap));
+                if (cols2 != _cols)
                 {
-                    bestCardW = cw; bestCols = cols; bestRows = rows;
+                    _cols = cols2;
+                    _rows = (n + _cols - 1) / _cols;
+                    _contentH = _rows * _cardH + (_rows - 1) * _gap;
                 }
             }
 
-            if (bestCols == 0)
-            {
-                bestCardW = minCardW;
-                bestCols = Math.Max(1, availW / (bestCardW + _gap));
-                bestRows = (n + bestCols - 1) / bestCols;
-            }
-
-            _cardW = bestCardW;
-            _cardH = _cardW * 9 / 16;
-            _cols = bestCols;
-            _rows = bestRows;
-
             int gridW = _cols * _cardW + (_cols - 1) * _gap;
-            _contentH = _rows * _cardH + (_rows - 1) * _gap;
+            _viewH = Math.Min(_contentH, availH);
 
-            _panelW = Math.Min(maxW, Math.Max(S(360), gridW + _padX * 2));
-            _panelH = Math.Min(maxH, Math.Max(S(180), _contentH + _headerH + _padY * 2));
-            _maxScroll = Math.Max(0, _contentH - (_panelH - _padY * 2 - _headerH));
+            _panelW = Math.Min(maxW, Math.Max(S(360), gridW + _padX * 2 + (_contentH > availH ? sbW : 0)));
+            _panelH = Math.Min(maxH, Math.Max(S(180), _viewH + _padY * 2));
+            _maxScroll = Math.Max(0, _contentH - _viewH);
             _scroll = 0;
         }
 
-        private int ContentTop { get { return _padY + _headerH; } }
+        private int ContentTop { get { return _padY; } }
 
         private Rectangle CardRect(int i)
         {
@@ -406,7 +395,9 @@ namespace AltTabTerminator
             int r = i / _cols, c = i % _cols;
             int inRow = Math.Min(_cols, _items.Count - r * _cols);
             int rowW = inRow * _cardW + (inRow - 1) * _gap;
-            int x0 = (ClientSize.Width - rowW) / 2;
+            // 有滚动条时以左侧内容区（扣除滚动条槽）为居中基准，避免网格视觉偏左
+            int centerW = _maxScroll > 0 ? ClientSize.Width - S(ScrollBarW) : ClientSize.Width;
+            int x0 = (centerW - rowW) / 2;
             int x = x0 + c * (_cardW + _gap);
             int y = ContentTop + r * (_cardH + _gap) - _scroll;
             return new Rectangle(x, y, _cardW, _cardH);
@@ -428,17 +419,20 @@ namespace AltTabTerminator
             return -1;
         }
 
-        private void EnsureVisible(int idx)
+        private bool EnsureVisible(int idx)
         {
-            if (_maxScroll <= 0 || _cardW <= 0) return;
+            if (_maxScroll <= 0 || _cardW <= 0 || _rowStep <= 0) return false;
             int r = idx / _cols;
-            int top = r * (_cardH + _gap);
+            int old = _scroll;
+            int top = r * _rowStep;
             int bottom = top + _cardH;
-            int viewTop = _scroll;
-            int viewH = _panelH - _padY * 2 - _headerH;
-            int viewBottom = _scroll + viewH;
-            if (top < viewTop) _scroll = Math.Max(0, top);
-            else if (bottom > viewBottom) _scroll = Math.Min(_maxScroll, bottom - viewH);
+            if (top < _scroll)
+                _scroll = Math.Max(0, top);                       // 整行顶到视口上沿
+            else if (bottom > _scroll + _viewH)
+                _scroll = Math.Min(_maxScroll, bottom - _viewH);  // 整行落进视口下沿
+            // 行吸附：始终对齐到整行，保证半行卡片不会露出
+            _scroll = Math.Min(_maxScroll, (_scroll / _rowStep) * _rowStep);
+            return _scroll != old;
         }
 
         private void ApplyRoundRegion()
@@ -586,32 +580,35 @@ namespace AltTabTerminator
                     g.FillRectangle(b, ClientRectangle);
             }
 
-            DrawHeader(g);
-
-            // 标题栏分隔线
-            using (var pen = new Pen(_pal.PanelBorder))
-                g.DrawLine(pen, _padX, ContentTop - S(6), ClientSize.Width - _padX, ContentTop - S(6));
-
             for (int i = 0; i < _items.Count; i++)
                 DrawCard(g, i);
+
+            DrawScrollBar(g);
 
             using (var pen = new Pen(_pal.PanelBorder))
             using (var path = RoundedRect(new Rectangle(0, 0, Width - 1, Height - 1), S(RadiusPanel)))
                 g.DrawPath(pen, path);
         }
 
-        private void DrawHeader(Graphics g)
+        private void DrawScrollBar(Graphics g)
         {
-            string scope = _allMonitors ? "所有屏幕" : "当前屏幕";
-            string title = string.Format("{0}的窗口  ·  {1} 个", scope, _items.Count);
-            var titleRect = new Rectangle(_padX, _padY, ClientSize.Width - _padX * 2, S(22));
-            TextRenderer.DrawText(g, title, _headerFont, titleRect, _pal.HeaderText,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (_maxScroll <= 0) return;
+            int trackX = ClientSize.Width - _padX + S(6);
+            int trackW = S(ScrollBarW) - S(4);
+            if (trackW < S(3)) trackW = S(3);
+            var track = new Rectangle(trackX, _padY, trackW, _viewH);
 
-            string hint = "Tab 切换 · 数字直选 · ` 改范围 · 松开 Alt 切换 · Esc 取消";
-            var hintRect = new Rectangle(_padX, _padY + S(20), ClientSize.Width - _padX * 2, S(18));
-            TextRenderer.DrawText(g, hint, _hintFont, hintRect, _pal.HeaderHint,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            using (var path = RoundedRect(track, trackW / 2))
+            using (var b = new SolidBrush(Color.FromArgb(48, _pal.TextColor)))
+                g.FillPath(b, path);
+
+            int total = _contentH;
+            int thumbH = Math.Max(S(24), _viewH * _viewH / total);
+            int thumbY = _padY + (_viewH - thumbH) * _scroll / Math.Max(1, _maxScroll);
+            var thumb = new Rectangle(trackX, thumbY, trackW, thumbH);
+            using (var path = RoundedRect(thumb, trackW / 2))
+            using (var b = new SolidBrush(Color.FromArgb(120, _pal.TextColor)))
+                g.FillPath(b, path);
         }
 
         private void DrawCard(Graphics g, int i)
@@ -774,23 +771,14 @@ namespace AltTabTerminator
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (_maxScroll <= 0) return;
-            _scroll -= Math.Sign(e.Delta) * S(24);
+            if (_maxScroll <= 0 || _rowStep <= 0) return;
+            int old = _scroll;
+            _scroll -= Math.Sign(e.Delta) * _rowStep;
             if (_scroll < 0) _scroll = 0;
             if (_scroll > _maxScroll) _scroll = _maxScroll;
-            for (int i = 0; i < _items.Count; i++)
-            {
-                IntPtr thumb;
-                if (!_items[i].IsMinimized && _thumbs.TryGetValue(_items[i].Hwnd, out thumb))
-                {
-                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
-                    props.dwFlags = Native.DWM_TNP_RECTDESTINATION | Native.DWM_TNP_VISIBLE | Native.DWM_TNP_OPACITY;
-                    props.rcDestination = Native.ToRECT(FitTarget(_items[i], CardThumbRect(i)));
-                    props.opacity = 255;
-                    props.fVisible = true;
-                    Native.DwmUpdateThumbnailProperties(thumb, ref props);
-                }
-            }
+            // 行吸附：保证卡片整行显示，半行不露在内容区边缘
+            _scroll = Math.Min(_maxScroll, (_scroll / _rowStep) * _rowStep);
+            if (_scroll != old) UpdateThumbnails();
             RefreshGlass();
         }
 
@@ -814,8 +802,6 @@ namespace AltTabTerminator
                 _icons.Clear();
                 _titleFont.Dispose();
                 _subFont.Dispose();
-                _headerFont.Dispose();
-                _hintFont.Dispose();
                 _badgeFont.Dispose();
             }
             base.Dispose(disposing);

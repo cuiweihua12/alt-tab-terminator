@@ -9,9 +9,9 @@
     <RootNamespace>AltTabTerminator</RootNamespace>
     <Product>AltTabTerminator</Product>
     <AssemblyTitle>同屏 Alt+Tab 缩略图切换器</AssemblyTitle>
-    <Version>17.0.0.0</Version>
-    <FileVersion>17.0.0.0</FileVersion>
-    <AssemblyVersion>17.0.0.0</AssemblyVersion>
+    <Version>18.0.0.0</Version>
+    <FileVersion>18.0.0.0</FileVersion>
+    <AssemblyVersion>18.0.0.0</AssemblyVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>

@@ -11,6 +11,9 @@ namespace AltTabTerminator
         // ---- 键盘钩子 ----
         public const int WH_KEYBOARD_LL = 13;
 
+        // KBDLLHOOKSTRUCT.flags：该事件发生时 Alt 处于按下状态
+        public const int LLKHF_ALTDOWN = 0x20;
+
         public const int WM_KEYDOWN = 0x0100;
         public const int WM_KEYUP = 0x0101;
         public const int WM_SYSKEYDOWN = 0x0104;
@@ -20,6 +23,8 @@ namespace AltTabTerminator
 
         public const int VK_TAB = 0x09;
         public const int VK_SHIFT = 0x10;
+        public const int VK_LSHIFT = 0xA0;
+        public const int VK_RSHIFT = 0xA1;
         public const int VK_MENU = 0x12;
         public const int VK_ESCAPE = 0x1B;
         public const int VK_LMENU = 0xA4;
@@ -103,6 +108,19 @@ namespace AltTabTerminator
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        public struct MSG
+        {
+            public IntPtr hwnd;
+            public uint message;
+            public IntPtr wParam;
+            public IntPtr lParam;
+            public uint time;
+            public int ptX;
+            public int ptY;
+            public uint lPrivate;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         public struct POINT
         {
             public int X;
@@ -162,6 +180,21 @@ namespace AltTabTerminator
 
         [DllImport("user32.dll")]
         public static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+        // ---- 低级钩子消息泵（钩子必须跑在带消息循环的专用线程上）----
+        [DllImport("user32.dll")]
+        public static extern int GetMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll")]
+        public static extern bool TranslateMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostThreadMessage(uint idThread, uint Msg, IntPtr wParam, IntPtr lParam);
+
+        public const uint WM_QUIT = 0x0012;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
         public static extern IntPtr GetModuleHandle(string lpModuleName);

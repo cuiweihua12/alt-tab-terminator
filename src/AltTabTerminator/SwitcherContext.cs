@@ -18,6 +18,16 @@ namespace AltTabTerminator
 
         private IntPtr _hook = IntPtr.Zero;
         private Native.HookProc _hookProc;
+        // 钩子跑在专用线程上并自建消息循环（见 StartHookThread）。
+        private System.Threading.Thread _hookThread;
+        private uint _hookThreadId;
+        private readonly System.Threading.ManualResetEventSlim _hookReady =
+            new System.Threading.ManualResetEventSlim(false);
+        // 修饰键状态由钩子自己记录：MSDN 明确“回调触发时按键的异步状态尚未更新，
+        // 不能在回调里用 GetAsyncKeyState 判断”，否则会偶发漏判 Alt，把 Alt+Tab
+        // 放行给系统原生切换器。
+        private volatile bool _altDown;
+        private volatile bool _shiftDown;
         private MsgWindow _msg;
         private ThumbnailPanel _panel;
         private NotifyIcon _tray;
@@ -64,15 +74,56 @@ namespace AltTabTerminator
             _panel.RowActivated += OnRowActivated;
             _panel.Configure(_cfg, _scopeAll);
 
-            _hookProc = HookProc;
-            _hook = Native.SetWindowsHookEx(
-                Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
+            StartHookThread();
+        }
+
+        // ==================== 键盘钩子线程 ====================
+
+        /// <summary>
+        /// 在专用线程上安装低级键盘钩子，并让该线程泵消息。
+        /// MSDN 建议：低级钩子应运行在“把工作交给工作线程后立即返回”的专用线程上，
+        /// 且安装钩子的线程必须有消息循环。若把钩子装在这里的 UI 线程，UI 一旦忙
+        /// （枚举窗口、重绘面板）就会拖住钩子回调，超过 LowLevelHooksTimeout 后系统
+        /// 会静默摘掉钩子，表现为 Alt+Tab 偶尔落回系统原生切换器。
+        /// 本钩子回调只做判断 + PostMessage，真正重活仍在 UI 线程。
+        /// </summary>
+        private void StartHookThread()
+        {
+            _hookThread = new System.Threading.Thread(HookThreadProc);
+            _hookThread.IsBackground = true;
+            _hookThread.Name = "AltTabTerminator.Hook";
+            _hookThread.Start();
+
+            // 等钩子装好（最多 3 秒），避免启动瞬间的按键先于钩子就绪而漏给系统
+            _hookReady.Wait(3000);
 
             if (_hook == IntPtr.Zero)
             {
                 MessageBox.Show("键盘钩子安装失败，程序无法工作。\n请尝试以管理员身份运行。",
                     "同屏 Alt+Tab 切换器", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        private void HookThreadProc()
+        {
+            _hookThreadId = Native.GetCurrentThreadId();
+            _hookProc = HookProc;
+            _hook = Native.SetWindowsHookEx(
+                Native.WH_KEYBOARD_LL, _hookProc, Native.GetModuleHandle(null), 0);
+            _hookReady.Set();
+
+            if (_hook == IntPtr.Zero) return;
+
+            // 低级钩子的回调经“向安装线程投递消息”的方式触发，本线程必须泵消息
+            Native.MSG msg;
+            while (Native.GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+            {
+                Native.TranslateMessage(ref msg);
+                Native.DispatchMessage(ref msg);
+            }
+
+            Native.UnhookWindowsHookEx(_hook);
+            _hook = IntPtr.Zero;
         }
 
         private void BuildTray()
@@ -138,7 +189,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v17\n\n" +
+                "同屏 Alt+Tab 切换器 v18\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
@@ -161,11 +212,19 @@ namespace AltTabTerminator
                 _retryTimer.Dispose();
                 _retryTimer = null;
             }
-            if (_hook != IntPtr.Zero)
+            // 通知钩子线程退出消息循环（由该线程自行卸载钩子），并等它收尾
+            if (_hookThreadId != 0)
+            {
+                try { Native.PostThreadMessage(_hookThreadId, Native.WM_QUIT, IntPtr.Zero, IntPtr.Zero); }
+                catch { }
+                try { if (_hookThread != null) _hookThread.Join(1000); } catch { }
+            }
+            else if (_hook != IntPtr.Zero)
             {
                 Native.UnhookWindowsHookEx(_hook);
                 _hook = IntPtr.Zero;
             }
+            try { _hookReady.Dispose(); } catch { }
             if (_panel != null)
             {
                 _panel.HidePanel();
@@ -203,10 +262,29 @@ namespace AltTabTerminator
                         var kbd = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
                         int vk = kbd.vkCode;
 
-                        // Alt+Tab：自己接管
-                        if (isDown && vk == Native.VK_TAB && Native.IsDown(Native.VK_MENU))
+                        // 修饰键状态自己记录（回调里 GetAsyncKeyState 不可靠，见字段注释）。
+                        if (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU)
                         {
-                            int dir = Native.IsDown(Native.VK_SHIFT) ? -1 : 1;
+                            if (isDown) _inst._altDown = true;
+                            else if (isUp) _inst._altDown = false;
+                        }
+                        if (vk == Native.VK_SHIFT || vk == Native.VK_LSHIFT || vk == Native.VK_RSHIFT)
+                        {
+                            if (isDown) _inst._shiftDown = true;
+                            else if (isUp) _inst._shiftDown = false;
+                        }
+
+                        // Alt 是否按下：本地记录为主，再拿事件自带的 LLKHF_ALTDOWN 与
+                        // GetAsyncKeyState 兜底，三者取或——只要 Alt 确实按着就一定判为按下。
+                        bool altHeld = _inst._altDown
+                            || (kbd.flags & Native.LLKHF_ALTDOWN) != 0
+                            || Native.IsDown(Native.VK_MENU);
+                        bool shiftHeld = _inst._shiftDown || Native.IsDown(Native.VK_SHIFT);
+
+                        // Alt+Tab：自己接管
+                        if (isDown && vk == Native.VK_TAB && altHeld)
+                        {
+                            int dir = shiftHeld ? -1 : 1;
                             _inst._msg.Post(MsgWindow.WM_APP_TAB, dir, 0);
                             return new IntPtr(1);
                         }
@@ -224,21 +302,21 @@ namespace AltTabTerminator
                             _inst._msg.Post(MsgWindow.WM_APP_ALTUP, 0, 0);
 
                         // Alt+` ：切换作用域（面板打开时）
-                        if (isDown && _inst._open && vk == Native.VK_OEM_3 && Native.IsDown(Native.VK_MENU))
+                        if (isDown && _inst._open && vk == Native.VK_OEM_3 && altHeld)
                         {
                             _inst._msg.Post(MsgWindow.WM_APP_SCOPE, 0, 0);
                             return new IntPtr(1);
                         }
 
                         // Alt+V：临时切换“是否包含其他虚拟桌面的窗口”（面板打开时）
-                        if (isDown && _inst._open && vk == Native.VK_V && Native.IsDown(Native.VK_MENU))
+                        if (isDown && _inst._open && vk == Native.VK_V && altHeld)
                         {
                             _inst._msg.Post(MsgWindow.WM_APP_VD, 0, 0);
                             return new IntPtr(1);
                         }
 
                         // Alt+1..9：直选（面板打开时）
-                        if (isDown && _inst._open && Native.IsDown(Native.VK_MENU)
+                        if (isDown && _inst._open && altHeld
                             && vk >= Native.VK_1 && vk <= Native.VK_9)
                         {
                             _inst._msg.Post(MsgWindow.WM_APP_DIGIT, vk - Native.VK_1 + 1, 0);
@@ -246,7 +324,7 @@ namespace AltTabTerminator
                         }
 
                         // 方向键 / PageUp / PageDown / Home / End（面板打开时）：移动选择并自动滚动
-                        if (isDown && _inst._open && Native.IsDown(Native.VK_MENU))
+                        if (isDown && _inst._open && altHeld)
                         {
                             int nav = 0;
                             switch (vk)

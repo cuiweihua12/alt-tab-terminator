@@ -82,9 +82,6 @@ namespace AltTabTerminator
         private readonly CheckBox _startup;
         private readonly CheckBox _badges;
         private readonly CheckBox _subtitle;
-        private readonly CheckBox _acrylic;
-        private readonly TrackBar _glassOpacity;
-        private readonly Label _glassValue;
 
         private SettingsForm(AppSettings settings, Action onApplied)
         {
@@ -97,7 +94,7 @@ namespace AltTabTerminator
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 530);
+            ClientSize = new Size(440, 470);
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -108,10 +105,9 @@ namespace AltTabTerminator
             var grpLook = new GroupBox
             {
                 Text = "外观",
-                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 202)
+                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 142)
             };
-            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle, out _acrylic,
-                out _glassOpacity, out _glassValue);
+            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle);
             Controls.Add(grpLook);
 
             // ---- 切换范围分组 ----
@@ -188,8 +184,7 @@ namespace AltTabTerminator
         }
 
         private void BuildLookGroup(GroupBox g, out ComboBox cardSize, out ComboBox theme,
-            out CheckBox badges, out CheckBox subtitle, out CheckBox acrylic,
-            out TrackBar glassOpacity, out Label glassValue)
+            out CheckBox badges, out CheckBox subtitle)
         {
             var lblSize = new Label { Text = "卡片大小：", Left = 14, Top = 28, AutoSize = true };
             cardSize = new ComboBox
@@ -226,48 +221,12 @@ namespace AltTabTerminator
                 Left = 220, Top = 60, Width = g.Width - 234,
                 Checked = _settings.ShowAppSubtitle
             };
-            acrylic = new CheckBox
-            {
-                Text = "面板背景使用毛玻璃（亚克力；较吃性能，卡顿时可关闭）",
-                Left = 14, Top = 120, Width = g.Width - 28,
-                Checked = _settings.UseAcrylic
-            };
-
-            // 面板背景不透明度滑条：越左越透（0=全透磨砂，90 近实色），实时刷新右侧百分比
-            int gp = _settings.GlassOpacityPercent;
-            if (gp < 0) gp = 0;
-            if (gp > 90) gp = 90;
-
-            var lblOpacity = new Label { Text = "面板不透明度：", Left = 14, Top = 158, AutoSize = true };
-            glassOpacity = new TrackBar
-            {
-                Left = 104, Top = 146, Width = 232, Height = 45,
-                Minimum = 0, Maximum = 90, TickFrequency = 10,
-                SmallChange = 5, LargeChange = 10, Value = gp,
-                AutoSize = false
-            };
-            glassValue = new Label
-            {
-                Text = gp + "%", Left = 340, Top = 158, Width = 48, AutoSize = false
-            };
-            // out 参数不能进 lambda：先取局部引用再订阅
-            TrackBar tbLocal = glassOpacity;
-            Label lblLocal = glassValue;
-            tbLocal.ValueChanged += (s, e) =>
-            {
-                try { lblLocal.Text = tbLocal.Value + "%"; } catch { }
-            };
-
             g.Controls.Add(lblSize);
             g.Controls.Add(cardSize);
             g.Controls.Add(lblTheme);
             g.Controls.Add(theme);
             g.Controls.Add(badges);
             g.Controls.Add(subtitle);
-            g.Controls.Add(acrylic);
-            g.Controls.Add(lblOpacity);
-            g.Controls.Add(glassOpacity);
-            g.Controls.Add(glassValue);
         }
 
         private void BuildScopeGroup(GroupBox g, out CheckBox allVd, out CheckBox scopeAll)
@@ -314,8 +273,6 @@ namespace AltTabTerminator
                 _settings.RunAtStartup = _startup.Checked;
                 _settings.ShowNumberBadges = _badges.Checked;
                 _settings.ShowAppSubtitle = _subtitle.Checked;
-                _settings.UseAcrylic = _acrylic.Checked;
-                _settings.GlassOpacityPercent = Math.Max(0, Math.Min(90, _glassOpacity.Value));
 
                 _settings.Save();
                 AppSettings.SetStartup(_startup.Checked);

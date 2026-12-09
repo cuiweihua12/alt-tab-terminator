@@ -108,16 +108,6 @@ namespace AltTabTerminator
         private Palette _pal = Palette.Dark();
         private AppSettings _cfg;
         private bool _allMonitors;
-        private bool _acrylic = true;
-
-        // 亚克力 / 双缓冲的实际应用状态：避免每次弹出都重复 SetStyle + EnableAcrylic + 整窗重绘。
-        private bool? _styleGlass;
-        private string _appliedBackdrop;
-
-        // 亚克力 tint 基色（不含 Alpha）。Alpha 由设置里的“面板背景不透明度”换算：
-        // 越小越透。默认 40%（约 102/255），比旧的 59% 明显更透。
-        private static readonly Color AcrylicBaseLight = Color.FromArgb(255, 244, 245, 247);
-        private static readonly Color AcrylicBaseDark = Color.FromArgb(255, 32, 32, 34);
 
         private List<WindowInfo> _items = new List<WindowInfo>();
         private int _sel;
@@ -136,16 +126,7 @@ namespace AltTabTerminator
         private int _scroll;
         private int _maxScroll;
 
-        // ---- 缩略图层冻结（根治滚动/切换错位）----
-        // DWM 实时缩略图是独立合成层：DwmUpdateThumbnailProperties 立即生效，而 GDI 卡片层
-        // 重绘是异步的，两者不可能“同帧提交”，滚动时必然出现“卡片框已移、缩略图未移”的错位。
-        // 做法：滚动/选择变化期间先隐藏全部实时缩略图，GDI 层用静态快照渲染（单层，天然同步）；
-        // 滚动停止 ThumbFreezeMs 后再一次性把实时缩略图定位到位。
-        private const int ThumbFreezeMs = 220;
-        private System.Windows.Forms.Timer _freezeTimer;
-        private bool _thumbFrozen;
-
-        // 静态快照后台预抓（滚动冻结期间顶替实时缩略图）。限流并发，避免弹出瞬间 CPU 飙高。
+        // 静态快照后台预抓（供最小化 / 其他虚拟桌面窗口回退显示）。限流并发，避免弹出瞬间 CPU 飙高。
         private static readonly System.Threading.SemaphoreSlim _prefetchGate
             = new System.Threading.SemaphoreSlim(2, 2);
         private readonly HashSet<IntPtr> _prefetching = new HashSet<IntPtr>();
@@ -225,95 +206,8 @@ namespace AltTabTerminator
             }
         }
 
-        private Color GlassTint()
-        {
-            Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
-            int percent = _cfg != null ? _cfg.GlassOpacityPercent : 30;
-            if (percent < 0) percent = 0;
-            if (percent > 90) percent = 90;
-            int alpha = (int)Math.Round(percent * 255.0 / 100.0);
-            return Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B);
-        }
-
-        /// <summary>
-        /// 内容网格视口的半透底色（亚克力模式）。取一个较低 alpha 的同色：
-        /// 既能在滚动重绘时盖住旧卡片残影，又仍能从缝隙透出模糊桌面，做到“透而不穿”。
-        /// </summary>
-        private Color GlassContentTint()
-        {
-            Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
-            // 固定约 34% 浓度：足以擦残影，又明显比卡片（不透明白）通透。
-            const int a = 86;
-            return Color.FromArgb(a, baseColor.R, baseColor.G, baseColor.B);
-        }
-
-        /// <summary>
-        /// 在实色底与亚克力底之间切换。亚克力要求：关闭双缓冲、拦截 WM_ERASEBKGND、
-        /// OnPaint 不铺不透明底；窗口保持非分层，DWM 实时缩略图才正常。
-        /// </summary>
-        private void ApplyBackdropMode()
-        {
-            bool glass = _acrylic;
-            if (_styleGlass != glass)
-            {
-                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, !glass);
-                try { UpdateStyles(); } catch { }
-                _styleGlass = glass;
-            }
-
-            if (!IsHandleCreated) { _appliedBackdrop = null; return; }
-
-            // 状态未变则不重复应用：每次弹出都 EnableAcrylic + 整窗重绘是“弹出变慢”的主因之一。
-            string key = glass ? ("A" + GlassTint().ToArgb().ToString()) : "S";
-            if (key == _appliedBackdrop) return;
-
-            if (glass)
-            {
-                if (Native.EnableAcrylic(Handle, GlassTint()))
-                {
-                    Native.TrySetSystemRoundCorner(Handle);
-                }
-                else
-                {
-                    // 系统不支持亚克力：回退实色底，保证面板仍可读
-                    _acrylic = false;
-                    if (_styleGlass != false)
-                    {
-                        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-                        try { UpdateStyles(); } catch { }
-                        _styleGlass = false;
-                    }
-                    Native.DisableAcrylic(Handle);
-                }
-            }
-            else
-            {
-                Native.DisableAcrylic(Handle);
-            }
-            _appliedBackdrop = _acrylic ? ("A" + GlassTint().ToArgb().ToString()) : "S";
-        }
-
-        /// <summary>
-        /// 亚克力模式失效整窗（含玻璃脏区）。刻意不用 RDW_UPDATENOW：
-        /// 同步整窗重绘会在切换/滚动时闪屏，异步失效交给消息泵合并更稳、也更快。
-        /// </summary>
-        private void RefreshGlass()
-        {
-            if (IsHandleCreated && _acrylic)
-                Native.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero,
-                    Native.RDW_INVALIDATE | Native.RDW_ERASE);
-            else
-                Invalidate();
-        }
-
         protected override void WndProc(ref Message m)
         {
-            // 亚克力模式不让系统用 BackColor 抹底（一抹就变成不透明，毛玻璃失效）
-            if (_acrylic && m.Msg == Native.WM_ERASEBKGND)
-            {
-                m.Result = (IntPtr)1;
-                return;
-            }
             base.WndProc(ref m);
         }
 
@@ -325,8 +219,6 @@ namespace AltTabTerminator
             _allMonitors = allMonitors;
             _pal = (cfg != null && cfg.ResolveDark()) ? Palette.Dark() : Palette.Light();
             BackColor = _pal.PanelBack;
-            _acrylic = cfg == null || cfg.UseAcrylic;
-            ApplyBackdropMode();
         }
 
         /// <summary>
@@ -345,9 +237,6 @@ namespace AltTabTerminator
 
             IntPtr h = Handle;
 
-            // 句柄此时已建出：按当前设置应用 / 关闭亚克力（Configure 时句柄可能还没创建）
-            ApplyBackdropMode();
-
             bool layoutChanged = ComputeLayout(anchorWork, _items.Count);
             // 列数 / 是否可滚动 / 面板尺寸变化（如 Alt+V 增减窗口导致换行）时，
             // 旧的 DWM 缩略图句柄不能按新列复用，整体释放后按新布局重建，避免挂错卡片、黑块。
@@ -361,8 +250,6 @@ namespace AltTabTerminator
             int y = anchorWork.Top + (anchorWork.Height - _panelH) / 2;
             Location = new Point(x, y);
 
-            _thumbFrozen = false;
-            if (_freezeTimer != null) _freezeTimer.Stop();
             UpdateThumbnails();
 
             _hoverArmed = false;
@@ -374,13 +261,7 @@ namespace AltTabTerminator
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 
-            // 亚克力在窗口可见后才稳定；状态未变时内部直接返回，不再每次弹出重复应用。
-            ApplyBackdropMode();
-
-            // 一次性异步失效整窗，取代原先两次同步整窗重绘（RDW_UPDATENOW），显著缩短弹出耗时。
-            RefreshGlass();
-
-            // 后台预抓静态快照：滚动冻结期间用快照顶替实时缩略图，保证滚动单层、不错位、不闪。
+            // 后台预抓静态快照：供最小化 / 其他虚拟桌面窗口回退显示，避免弹出瞬间同步抓图阻塞 UI。
             for (int i = 0; i < _items.Count; i++) QueuePrefetch(_items[i].Hwnd);
         }
 
@@ -417,45 +298,16 @@ namespace AltTabTerminator
         }
 
         /// <summary>
-        /// 冻结实时缩略图层：隐藏全部 DWM 缩略图并起一个一次性计时（ThumbFreezeMs）。
-        /// 冻结期间 GDI 卡片层用静态快照渲染，滚动/切换过程中只有一层在动，天然同步、不错位。
+        /// 提交一帧滚动：先同步重绘 GDI 卡片层（双缓冲，一次性 Blt 上屏，不闪），
+        /// 再在同一个消息处理内把 DWM 实时缩略图定位到新位置。两层在同一次屏幕合成前
+        /// 都已到位，用户看到的只有最终态——既不错位，也不会出现滚动时缩略图忽大忽小。
         /// </summary>
-        private void FreezeThumbnails()
+        private void RefreshScrollFrame()
         {
-            HideAllThumbnails();
-            _thumbFrozen = true;
-            if (_freezeTimer == null)
-            {
-                _freezeTimer = new System.Windows.Forms.Timer();
-                _freezeTimer.Interval = ThumbFreezeMs;
-                _freezeTimer.Tick += OnFreezeTick;
-            }
-            _freezeTimer.Stop();
-            _freezeTimer.Start();
-        }
-
-        private void OnFreezeTick(object sender, EventArgs e)
-        {
-            if (_freezeTimer != null) _freezeTimer.Stop();
-            _thumbFrozen = false;
-            if (!Visible || !IsHandleCreated) return;
-            // 滚动已停止：把实时缩略图一次性定位到最终位置并显示，接替静态快照。
-            UpdateThumbnails();
-        }
-
-        private void HideAllThumbnails()
-        {
-            foreach (var kv in _thumbs)
-            {
-                try
-                {
-                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
-                    props.dwFlags = Native.DWM_TNP_VISIBLE;
-                    props.fVisible = false;
-                    Native.DwmUpdateThumbnailProperties(kv.Value, ref props);
-                }
-                catch { }
-            }
+            if (!IsHandleCreated) return;
+            InvalidateView();       // 标记 GDI 卡片层脏
+            Update();               // 同步重绘 GDI 层（双缓冲，不闪）
+            UpdateThumbnails();     // 紧接同一消息内定位 DWM 层
         }
 
         /// <summary>
@@ -511,14 +363,11 @@ namespace AltTabTerminator
             _sel = idx;
             if (EnsureVisible(idx))
             {
-                // 滚动发生：冻结实时缩略图层，GDI 层用静态快照滚动，停止后再一次性定位实时缩略图。
-                // “两层同帧提交”在 Win32 下不可能实现（DWM 立即、GDI 异步），冻结才是根治。
-                FreezeThumbnails();
-                InvalidateView();
+                RefreshScrollFrame();
             }
             else
             {
-                // 仅选中变化：只失效新旧两张卡片。不调用 Update()——同步重绘在单缓冲下会闪。
+                // 仅选中变化：只失效新旧两张卡片，局部重绘即可。
                 InvalidateCard(old);
                 InvalidateCard(idx);
             }
@@ -526,8 +375,6 @@ namespace AltTabTerminator
 
         public void HidePanel()
         {
-            _thumbFrozen = false;
-            if (_freezeTimer != null) _freezeTimer.Stop();
             if (Visible) Hide();
         }
 
@@ -661,15 +508,6 @@ namespace AltTabTerminator
 
         private void ApplyRoundRegion()
         {
-            if (_acrylic)
-            {
-                // 亚克力：圆角交给 DWM（Win11），不用 GDI 区域裁掉玻璃边
-                var old = Region;
-                Region = null;
-                if (old != null) old.Dispose();
-                Native.TrySetSystemRoundCorner(Handle);
-                return;
-            }
             try
             {
                 using (var path = RoundedRect(new Rectangle(0, 0, Width, Height), S(RadiusPanel)))
@@ -717,8 +555,6 @@ namespace AltTabTerminator
 
         private void UpdateThumbnails()
         {
-            // 冻结期间不触碰实时缩略图层：统一由 OnFreezeTick 解冻后一次性定位，避免滚动中反复跳动。
-            if (_thumbFrozen) return;
             Rectangle view = new Rectangle(0, ContentTop, ClientSize.Width, _viewH);
             for (int i = 0; i < _items.Count; i++)
             {
@@ -803,22 +639,11 @@ namespace AltTabTerminator
             // 内容视口：整块面板里唯一允许承载卡片像素的区域。
             var view = new Rectangle(0, ContentTop, ClientSize.Width, Math.Max(1, _viewH));
 
-            // 非亚克力：铺整块不透明面板底。
-            // 亚克力：外边框距保持纯玻璃（透出桌面）；内容视口铺一层半透同色底，
-            // 用于覆盖滚动/重绘时视口内的旧卡片像素。卡片本体仍是不透明白底。
-            if (!_acrylic)
-            {
-                using (var b = new SolidBrush(_pal.PanelBack))
-                    g.FillRectangle(b, ClientRectangle);
-            }
-            else if (_items.Count > 0)
-            {
-                using (var b = new SolidBrush(GlassContentTint()))
-                    g.FillRectangle(b, view);
-            }
+            // 铺整块不透明面板底（毛玻璃已移除，统一走实色 + 双缓冲绘制，滚动/切换都不会闪）。
+            using (var b = new SolidBrush(_pal.PanelBack))
+                g.FillRectangle(b, ClientRectangle);
 
-            // 关键：卡片绘制严格裁剪到内容视口。亚克力模式视口外的上下边距不重绘，
-            // 一旦卡片越界画到那里就永久残留，表现为“滚到底时上一行糊在面板边缘”。
+            // 卡片绘制裁剪到内容视口，卡片不会画到面板上下边距上。
             var clipState = g.Save();
             g.SetClip(view, CombineMode.Intersect);
             for (int i = 0; i < _items.Count; i++)
@@ -861,8 +686,7 @@ namespace AltTabTerminator
 
             bool sel = (i == _sel);
 
-            // 卡片的一切绘制都严格限制在 card 矩形内：亚克力模式下面板缝隙不会被重绘，
-            // 任何越界像素都会变成“选中描边贴在原地不消失”的残影。
+            // 卡片的一切绘制都严格限制在 card 矩形内，越界像素不产生，避免残影。
             using (var path = RoundedRect(card, S(RadiusCard)))
             {
                 using (var b = new SolidBrush(sel ? _pal.SelCardBack : _pal.CardBack))
@@ -882,7 +706,9 @@ namespace AltTabTerminator
             if (_captures.TryGetValue(it.Hwnd, out cap) && cap != null)
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(cap, FitInside(cap.Size, cell));
+                // 静态快照与 DWM 实时缩略图都用同一套等比缩放（按窗口矩形算），
+                // 两者画面尺寸完全一致，回退/切换时不会忽大忽小。
+                g.DrawImage(cap, FitTarget(it, cell));
             }
             else if (it.IsOtherDesktop)
             {
@@ -1070,9 +896,7 @@ namespace AltTabTerminator
             if (_scroll > _maxScroll) _scroll = _maxScroll;
             if (_scroll != old)
             {
-                // 与 SelectIndex 一致：冻结实时缩略图层，GDI 层用静态快照滚动，停止后再定位实时缩略图。
-                FreezeThumbnails();
-                InvalidateView();
+                RefreshScrollFrame();
             }
         }
 
@@ -1094,7 +918,6 @@ namespace AltTabTerminator
                 _captures.Clear();
                 foreach (var b in _icons.Values) if (b != null) b.Dispose();
                 _icons.Clear();
-                if (_freezeTimer != null) { _freezeTimer.Stop(); _freezeTimer.Dispose(); _freezeTimer = null; }
                 _titleFont.Dispose();
                 _titleFontBold.Dispose();
                 _subFont.Dispose();

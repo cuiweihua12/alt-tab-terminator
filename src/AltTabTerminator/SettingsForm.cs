@@ -83,10 +83,23 @@ namespace AltTabTerminator
         private readonly CheckBox _badges;
         private readonly CheckBox _subtitle;
 
+        // 快捷键：各动作当前值（录制框改动时同步更新，Commit 时写回设置）
+        private const int HK_SWITCH = 0, HK_CLOSE = 1, HK_SCOPE = 2, HK_VD = 3;
+        private int _hkSwitchMods, _hkSwitchKey;
+        private int _hkCloseMods, _hkCloseKey;
+        private int _hkScopeMods, _hkScopeKey;
+        private int _hkVdMods, _hkVdKey;
+        private Label _hotkeyStatus;
+
         private SettingsForm(AppSettings settings, Action onApplied)
         {
             _settings = settings;
             _onApplied = onApplied;
+
+            _hkSwitchMods = settings.SwitchMods; _hkSwitchKey = settings.SwitchKey;
+            _hkCloseMods = settings.CloseMods; _hkCloseKey = settings.CloseKey;
+            _hkScopeMods = settings.ScopeMods; _hkScopeKey = settings.ScopeKey;
+            _hkVdMods = settings.VdMods; _hkVdKey = settings.VdKey;
 
             Text = "同屏 Alt+Tab 切换器 - 设置";
             Icon = AppResources.AppIcon;
@@ -94,7 +107,7 @@ namespace AltTabTerminator
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 470);
+            ClientSize = new Size(440, 660);
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -119,11 +132,20 @@ namespace AltTabTerminator
             BuildScopeGroup(grpScope, out _allVd, out _scopeAll);
             Controls.Add(grpScope);
 
+            // ---- 快捷键分组 ----
+            var grpHotkey = new GroupBox
+            {
+                Text = "快捷键",
+                Bounds = new Rectangle(pad, grpScope.Bottom + gap, ClientSize.Width - pad * 2, 186)
+            };
+            BuildHotkeyGroup(grpHotkey);
+            Controls.Add(grpHotkey);
+
             // ---- 常规分组 ----
             var grpGeneral = new GroupBox
             {
                 Text = "常规",
-                Bounds = new Rectangle(pad, grpScope.Bottom + gap, ClientSize.Width - pad * 2, 64)
+                Bounds = new Rectangle(pad, grpHotkey.Bottom + gap, ClientSize.Width - pad * 2, 64)
             };
             _startup = new CheckBox
             {
@@ -261,6 +283,116 @@ namespace AltTabTerminator
             g.Controls.Add(hint);
         }
 
+        /// <summary>
+        /// 快捷键分组：每个动作一行「名称 + 录制框」。点录制框后按下组合键即可录入，
+        /// 需包含 Alt / Ctrl / Shift 等修饰键；与其他动作重复则拒绝并提示。
+        /// </summary>
+        private void BuildHotkeyGroup(GroupBox g)
+        {
+            var hint = new Label
+            {
+                Text = "点右侧方框，再按下要用的组合键即可录入（需含 Alt / Ctrl / Shift）。",
+                Left = 14, Top = 18, Width = g.Width - 28,
+                ForeColor = Color.Gray
+            };
+            g.Controls.Add(hint);
+
+            int labelW = 156, boxW = 160, rowH = 30, y = 42;
+            MakeHotkeyRow(g, "打开 / 切换窗口", y, labelW, boxW, HK_SWITCH, _hkSwitchMods, _hkSwitchKey); y += rowH;
+            MakeHotkeyRow(g, "关闭选中窗口", y, labelW, boxW, HK_CLOSE, _hkCloseMods, _hkCloseKey); y += rowH;
+            MakeHotkeyRow(g, "切换显示范围", y, labelW, boxW, HK_SCOPE, _hkScopeMods, _hkScopeKey); y += rowH;
+            MakeHotkeyRow(g, "切换虚拟桌面范围", y, labelW, boxW, HK_VD, _hkVdMods, _hkVdKey); y += rowH;
+
+            _hotkeyStatus = new Label
+            {
+                Left = 14, Top = y + 2, Width = g.Width - 28, Height = 16,
+                ForeColor = Color.FromArgb(200, 60, 60), AutoSize = false
+            };
+            g.Controls.Add(_hotkeyStatus);
+        }
+
+        private TextBox MakeHotkeyRow(GroupBox g, string text, int top, int labelW, int boxW,
+            int action, int mods, int vk)
+        {
+            var lbl = new Label
+            {
+                Text = text, Left = 14, Top = top + 4, Width = labelW, AutoSize = false
+            };
+            var box = new TextBox
+            {
+                Left = 14 + labelW, Top = top, Width = boxW,
+                ReadOnly = true, TextAlign = HorizontalAlignment.Center,
+                Text = HotkeySpec.Describe(mods, vk),
+                Cursor = Cursors.Hand,
+                Tag = action
+            };
+            box.KeyDown += OnHotkeyBoxKeyDown;
+            box.Enter += delegate { if (_hotkeyStatus != null) _hotkeyStatus.Text = ""; };
+            g.Controls.Add(lbl);
+            g.Controls.Add(box);
+            return box;
+        }
+
+        private void OnHotkeyBoxKeyDown(object sender, KeyEventArgs e)
+        {
+            e.SuppressKeyPress = true;
+            e.Handled = true;
+
+            var box = sender as TextBox;
+            if (box == null) return;
+
+            int vk = (int)e.KeyCode;
+            if (HotkeySpec.IsModifierKey(vk))
+                return;   // 只按下了修饰键，继续等主键
+
+            int mods = 0;
+            if ((e.Modifiers & Keys.Control) != 0) mods |= HotkeySpec.MOD_CTRL;
+            if ((e.Modifiers & Keys.Alt) != 0) mods |= HotkeySpec.MOD_ALT;
+            if ((e.Modifiers & Keys.Shift) != 0) mods |= HotkeySpec.MOD_SHIFT;
+
+            if (!HotkeySpec.IsValidMods(mods) || !HotkeySpec.IsValidKey(vk))
+            {
+                WarnHotkey("快捷键需包含 Alt / Ctrl / Shift 等修饰键。");
+                return;
+            }
+
+            int action = box.Tag is int ? (int)box.Tag : -1;
+            if (HotkeyConflicts(action, mods, vk))
+            {
+                WarnHotkey("该组合键已被其他动作占用，请换一个。");
+                return;
+            }
+
+            SetHotkey(action, mods, vk);
+            box.Text = HotkeySpec.Describe(mods, vk);
+            if (_hotkeyStatus != null) _hotkeyStatus.Text = "";
+        }
+
+        private void SetHotkey(int action, int mods, int vk)
+        {
+            switch (action)
+            {
+                case HK_SWITCH: _hkSwitchMods = mods; _hkSwitchKey = vk; break;
+                case HK_CLOSE: _hkCloseMods = mods; _hkCloseKey = vk; break;
+                case HK_SCOPE: _hkScopeMods = mods; _hkScopeKey = vk; break;
+                case HK_VD: _hkVdMods = mods; _hkVdKey = vk; break;
+            }
+        }
+
+        private bool HotkeyConflicts(int action, int mods, int vk)
+        {
+            if (action != HK_SWITCH && mods == _hkSwitchMods && vk == _hkSwitchKey) return true;
+            if (action != HK_CLOSE && mods == _hkCloseMods && vk == _hkCloseKey) return true;
+            if (action != HK_SCOPE && mods == _hkScopeMods && vk == _hkScopeKey) return true;
+            if (action != HK_VD && mods == _hkVdMods && vk == _hkVdKey) return true;
+            return false;
+        }
+
+        private void WarnHotkey(string msg)
+        {
+            if (_hotkeyStatus != null) _hotkeyStatus.Text = msg;
+        }
+
         /// <summary>把控件值写回设置并持久化 / 应用。返回是否成功。</summary>
         private bool Commit()
         {
@@ -273,6 +405,15 @@ namespace AltTabTerminator
                 _settings.RunAtStartup = _startup.Checked;
                 _settings.ShowNumberBadges = _badges.Checked;
                 _settings.ShowAppSubtitle = _subtitle.Checked;
+
+                _settings.SwitchMods = _hkSwitchMods;
+                _settings.SwitchKey = _hkSwitchKey;
+                _settings.CloseMods = _hkCloseMods;
+                _settings.CloseKey = _hkCloseKey;
+                _settings.ScopeMods = _hkScopeMods;
+                _settings.ScopeKey = _hkScopeKey;
+                _settings.VdMods = _hkVdMods;
+                _settings.VdKey = _hkVdKey;
 
                 _settings.Save();
                 AppSettings.SetStartup(_startup.Checked);

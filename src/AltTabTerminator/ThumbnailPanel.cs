@@ -93,6 +93,7 @@ namespace AltTabTerminator
         private const int IconSize = 16;
         private const int RadiusPanel = 10;
         private const int RadiusCard = 8;
+        private const int BaseHeaderDIP = 28;   // 卡片顶部操作条(放序号角标/关闭按钮)
 
         // 三档卡片尺寸对应的基准最大宽度
         private static int CardBaseWidth(CardSizePreset p)
@@ -141,6 +142,9 @@ namespace AltTabTerminator
         private readonly Font _badgeFont;
 
         public event Action<IntPtr> RowActivated;
+
+        /// <summary>点击卡片右上角的关闭按钮时触发，参数为要关闭的窗口句柄。</summary>
+        public event Action<IntPtr> CloseRequested;
 
         /// <summary>当前网格列数（供键盘按行/按页导航）。</summary>
         public int Cols { get { return _cols < 1 ? 1 : _cols; } }
@@ -488,15 +492,35 @@ namespace AltTabTerminator
         {
             var card = CardRect(i);
             int inset = S(3);
-            return new Rectangle(card.X + inset, card.Y + inset,
+            int header = S(BaseHeaderDIP);
+            // 顶部让出一条“操作条”（放序号角标 / 关闭按钮）。DWM 实时缩略图是独立合成层、
+            // 绘制在本窗口内容之上，若缩略图铺到卡片最顶端会把 GDI 画的按钮盖住；让出后
+            // 缩略图整体落在操作条下方，按钮任何情况下都可见。
+            return new Rectangle(card.X + inset, card.Y + inset + header,
                 Math.Max(1, card.Width - inset * 2),
-                Math.Max(1, card.Height - _infoStripH - inset * 2));
+                Math.Max(1, card.Height - _infoStripH - inset * 2 - header));
         }
 
         private int HitTest(Point p)
         {
             for (int i = 0; i < _items.Count; i++)
                 if (CardRect(i).Contains(p)) return i;
+            return -1;
+        }
+
+        /// <summary>卡片右上角关闭按钮的矩形。</summary>
+        private Rectangle CloseButtonRect(int i)
+        {
+            var card = CardRect(i);
+            int d = S(18);
+            return new Rectangle(card.Right - S(6) - d, card.Y + S(6), d, d);
+        }
+
+        /// <summary>命中测试关闭按钮：返回卡片索引，未命中返回 -1。</summary>
+        private int HitTestClose(Point p)
+        {
+            for (int i = 0; i < _items.Count; i++)
+                if (CloseButtonRect(i).Contains(p)) return i;
             return -1;
         }
 
@@ -749,6 +773,9 @@ namespace AltTabTerminator
             if (_cfg == null || _cfg.ShowNumberBadges)
                 DrawBadge(g, card, i, sel);
 
+            // 卡片右上角关闭按钮（画在顶部操作条内，不会被 DWM 缩略图覆盖）
+            DrawCloseButton(g, card, sel);
+
             // 底部信息栏：图标 + 标题 (+ 应用名副标题)
             int stripTop = card.Bottom - _infoStripH;
             int textX = card.X + S(8);
@@ -829,6 +856,34 @@ namespace AltTabTerminator
             TextRenderer.DrawText(g, num, _badgeFont, box,
                 sel ? Color.White : _pal.BadgeText,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+
+        /// <summary>
+        /// 卡片右上角的关闭按钮：圆角底 + 白色 ×。选中卡片上底色为红、其余为半透明前景色，
+        /// 深/浅两种主题下都能看清。
+        /// </summary>
+        private void DrawCloseButton(Graphics g, Rectangle card, bool sel)
+        {
+            int d = S(18);
+            var box = new Rectangle(card.Right - S(6) - d, card.Y + S(6), d, d);
+
+            Color back = sel
+                ? Color.FromArgb(235, 214, 62, 62)
+                : Color.FromArgb(110, _pal.TextColor);
+            using (var path = RoundedRect(box, Math.Max(2, S(5))))
+            using (var b = new SolidBrush(back))
+                g.FillPath(b, path);
+
+            Color penColor = sel ? Color.White : _pal.TextColor;
+            float pw = Math.Max(1.5f, 1.5f * _scale);
+            using (var pen = new Pen(penColor, pw))
+            {
+                pen.StartCap = LineCap.Round;
+                pen.EndCap = LineCap.Round;
+                int m = Math.Max(3, d / 3);
+                g.DrawLine(pen, box.X + m, box.Y + m, box.Right - m, box.Bottom - m);
+                g.DrawLine(pen, box.Right - m, box.Y + m, box.X + m, box.Bottom - m);
+            }
         }
 
         /// <summary>普通卡片描边：向内收边绘制，线宽完整落在卡片矩形内，不越界留残影。</summary>
@@ -946,6 +1001,15 @@ namespace AltTabTerminator
         {
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left || _items.Count == 0) return;
+
+            // 先判关闭按钮：点它只关该窗口，既不触发切换、也不改变选中。
+            int ci = HitTestClose(e.Location);
+            if (ci >= 0)
+            {
+                if (CloseRequested != null) CloseRequested(_items[ci].Hwnd);
+                return;
+            }
+
             int i = HitTest(e.Location);
             if (i < 0) return;
             if (RowActivated != null) RowActivated(_items[i].Hwnd);

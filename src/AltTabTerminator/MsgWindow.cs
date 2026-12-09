@@ -17,6 +17,7 @@ namespace AltTabTerminator
         public const int WM_APP_DIGIT = 0x8006;   // Alt+1..9：直选，wParam 为 1..9
         public const int WM_APP_VD = 0x8007;      // Alt+V：切换 是否包含其他虚拟桌面
         public const int WM_APP_NAV = 0x8008;     // 方向键/翻页：移动选择并滚动，wParam 为动作码(1..8)
+        public const int WM_APP_CLOSE = 0x8009;   // 关闭当前选中窗口
 
         private readonly Action<int> _onTab;
         private readonly Action _onAltUp;
@@ -26,9 +27,10 @@ namespace AltTabTerminator
         private readonly Action _onVd;
         private readonly Action<int> _onDigit;
         private readonly Action<int> _onNav;
+        private readonly Action _onClose;
 
         public MsgWindow(Action<int> onTab, Action onAltUp, Action onEsc, Action onPrewarm,
-            Action onScope, Action onVd, Action<int> onDigit, Action<int> onNav)
+            Action onScope, Action onVd, Action<int> onDigit, Action<int> onNav, Action onClose)
         {
             _onTab = onTab;
             _onAltUp = onAltUp;
@@ -38,6 +40,7 @@ namespace AltTabTerminator
             _onVd = onVd;
             _onDigit = onDigit;
             _onNav = onNav;
+            _onClose = onClose;
 
             var cp = new CreateParams();
             // 不指定 ClassName：交给 WinForms 用自己的窗口类命名规则注册。
@@ -77,6 +80,9 @@ namespace AltTabTerminator
                     break;
                 case WM_APP_NAV:
                     if (_onNav != null) _onNav(m.WParam.ToInt32());
+                    break;
+                case WM_APP_CLOSE:
+                    if (_onClose != null) _onClose();
                     break;
             }
             base.WndProc(ref m);

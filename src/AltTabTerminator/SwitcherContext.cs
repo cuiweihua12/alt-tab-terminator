@@ -24,10 +24,9 @@ namespace AltTabTerminator
         private readonly System.Threading.ManualResetEventSlim _hookReady =
             new System.Threading.ManualResetEventSlim(false);
         // 修饰键状态由钩子自己记录：MSDN 明确“回调触发时按键的异步状态尚未更新，
-        // 不能在回调里用 GetAsyncKeyState 判断”，否则会偶发漏判 Alt，把 Alt+Tab
-        // 放行给系统原生切换器。
-        private volatile bool _altDown;
-        private volatile bool _shiftDown;
+        // 不能在回调里用 GetAsyncKeyState 判断”，否则会偶发漏判修饰键，把快捷键
+        // 放行给系统。位定义见 HotkeySpec.MOD_*，主键与各动作键都按它匹配。
+        private volatile int _mods;
         private MsgWindow _msg;
         private ThumbnailPanel _panel;
         private NotifyIcon _tray;
@@ -45,6 +44,10 @@ namespace AltTabTerminator
         // 本次会话的虚拟桌面范围：false=只看当前虚拟桌面，true=包含其他虚拟桌面。
         // 初值取设置默认；打开时按 Alt+V 可临时翻转。
         private bool _scopeAllVd;
+
+        // 最近一次弹出时的定位基准与显示器：关闭某张卡片后要按同一基准重排面板。
+        private Rectangle _lastWork;
+        private IntPtr _lastMon;
 
         // Alt 按下时预热快照
         private List<WindowInfo> _warm;
@@ -69,9 +72,10 @@ namespace AltTabTerminator
 
             BuildTray();
 
-            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit, OnNav);
+            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit, OnNav, OnCloseSelected);
             _panel = new ThumbnailPanel();
             _panel.RowActivated += OnRowActivated;
+            _panel.CloseRequested += OnCloseRequested;
             _panel.Configure(_cfg, _scopeAll);
 
             StartHookThread();
@@ -189,18 +193,20 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v18\n\n" +
+                "同屏 Alt+Tab 切换器 v21\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
                 "· 鼠标移动到卡片：选中；点击：直接切换\n" +
+                "· 卡片右上角 × ：关闭该窗口\n" +
+                "· 按住 Alt 按 W：关闭当前选中的窗口\n" +
                 "· 按住 Alt 按数字 1~9：直选对应窗口\n" +
                 "· 按住 Alt 按 `（Tab 上方）：当前屏 / 全部屏\n" +
                 "· 按住 Alt 按 V：是否包含其他虚拟桌面的窗口\n" +
                 "· 方向键 / PageUp、PageDown：移动选择并滚动\n" +
                 "· 滚轮：窗口较多时滚动\n" +
                 "· Esc：取消；松开 Alt：切到选中窗口\n\n" +
-                "更多选项见托盘菜单「设置」。",
+                "以上快捷键均可在托盘菜单「设置 - 快捷键」中自定义。",
                 "同屏 Alt+Tab 切换器", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -262,86 +268,101 @@ namespace AltTabTerminator
                         var kbd = Marshal.PtrToStructure<Native.KBDLLHOOKSTRUCT>(lParam);
                         int vk = kbd.vkCode;
 
+                        var cfg = _inst._cfg;
+                        if (cfg == null)
+                        {
+                            return Native.CallNextHookEx(
+                                _inst._hook, nCode, wParam, lParam);
+                        }
+
                         // 修饰键状态自己记录（回调里 GetAsyncKeyState 不可靠，见字段注释）。
-                        if (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU)
+                        int modBit = ModBitOf(vk);
+                        if (modBit != 0)
                         {
-                            if (isDown) _inst._altDown = true;
-                            else if (isUp) _inst._altDown = false;
-                        }
-                        if (vk == Native.VK_SHIFT || vk == Native.VK_LSHIFT || vk == Native.VK_RSHIFT)
-                        {
-                            if (isDown) _inst._shiftDown = true;
-                            else if (isUp) _inst._shiftDown = false;
+                            if (isDown) _inst._mods = _inst._mods | modBit;
+                            else if (isUp) _inst._mods = _inst._mods & ~modBit;
                         }
 
-                        // Alt 是否按下：本地记录为主，再拿事件自带的 LLKHF_ALTDOWN 与
-                        // GetAsyncKeyState 兜底，三者取或——只要 Alt 确实按着就一定判为按下。
-                        bool altHeld = _inst._altDown
-                            || (kbd.flags & Native.LLKHF_ALTDOWN) != 0
-                            || Native.IsDown(Native.VK_MENU);
-                        bool shiftHeld = _inst._shiftDown || Native.IsDown(Native.VK_SHIFT);
+                        // 事件自带的 LLKHF_ALTDOWN 表明 Alt 确在按下，作为额外兜底并入修饰键集合。
+                        int mods = _inst._mods;
+                        if ((kbd.flags & Native.LLKHF_ALTDOWN) != 0) mods |= HotkeySpec.MOD_ALT;
 
-                        // Alt+Tab：自己接管
-                        if (isDown && vk == Native.VK_TAB && altHeld)
+                        int swMods = cfg.SwitchMods, swKey = cfg.SwitchKey;
+
+                        // 主键（默认 Alt+Tab）：修饰键需完全匹配；多出的 Shift 视为“反向选择”。
+                        int extra = mods & ~swMods & HotkeySpec.MOD_ALL;
+                        bool extraOk = extra == 0 || extra == HotkeySpec.MOD_SHIFT;
+                        if (isDown && vk == swKey && extraOk && (mods & swMods) == swMods)
                         {
-                            int dir = shiftHeld ? -1 : 1;
-                            _inst._msg.Post(MsgWindow.WM_APP_TAB, dir, 0);
+                            bool reverse = (mods & HotkeySpec.MOD_SHIFT) != 0
+                                && (swMods & HotkeySpec.MOD_SHIFT) == 0;
+                            _inst._msg.Post(MsgWindow.WM_APP_TAB, reverse ? -1 : 1, 0);
                             return new IntPtr(1);
                         }
 
-                        // Alt 单独按下：预热
-                        if (isDown && !_inst._open
-                            && (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU)
-                            && !Native.IsDown(Native.VK_TAB))
+                        // 主修饰键单独按下：预热
+                        if (isDown && !_inst._open && modBit != 0 && (swMods & modBit) != 0
+                            && !Native.IsDown(swKey))
                         {
                             _inst._msg.Post(MsgWindow.WM_APP_PREWARM, 0, 0);
                         }
 
-                        // Alt 松开：提交
-                        if (isUp && (vk == Native.VK_MENU || vk == Native.VK_LMENU || vk == Native.VK_RMENU))
+                        // 主修饰键松开：提交选中
+                        if (isUp && modBit != 0 && (swMods & modBit) != 0)
                             _inst._msg.Post(MsgWindow.WM_APP_ALTUP, 0, 0);
 
-                        // Alt+` ：切换作用域（面板打开时）
-                        if (isDown && _inst._open && vk == Native.VK_OEM_3 && altHeld)
+                        if (isDown && _inst._open)
                         {
-                            _inst._msg.Post(MsgWindow.WM_APP_SCOPE, 0, 0);
-                            return new IntPtr(1);
-                        }
-
-                        // Alt+V：临时切换“是否包含其他虚拟桌面的窗口”（面板打开时）
-                        if (isDown && _inst._open && vk == Native.VK_V && altHeld)
-                        {
-                            _inst._msg.Post(MsgWindow.WM_APP_VD, 0, 0);
-                            return new IntPtr(1);
-                        }
-
-                        // Alt+1..9：直选（面板打开时）
-                        if (isDown && _inst._open && altHeld
-                            && vk >= Native.VK_1 && vk <= Native.VK_9)
-                        {
-                            _inst._msg.Post(MsgWindow.WM_APP_DIGIT, vk - Native.VK_1 + 1, 0);
-                            return new IntPtr(1);
-                        }
-
-                        // 方向键 / PageUp / PageDown / Home / End（面板打开时）：移动选择并自动滚动
-                        if (isDown && _inst._open && altHeld)
-                        {
-                            int nav = 0;
-                            switch (vk)
+                            // 切换显示范围（默认 Alt+`）
+                            if (vk == cfg.ScopeKey && mods == cfg.ScopeMods)
                             {
-                                case Native.VK_LEFT: nav = 1; break;
-                                case Native.VK_RIGHT: nav = 2; break;
-                                case Native.VK_UP: nav = 3; break;
-                                case Native.VK_DOWN: nav = 4; break;
-                                case Native.VK_PRIOR: nav = 5; break;
-                                case Native.VK_NEXT: nav = 6; break;
-                                case Native.VK_HOME: nav = 7; break;
-                                case Native.VK_END: nav = 8; break;
-                            }
-                            if (nav != 0)
-                            {
-                                _inst._msg.Post(MsgWindow.WM_APP_NAV, nav, 0);
+                                _inst._msg.Post(MsgWindow.WM_APP_SCOPE, 0, 0);
                                 return new IntPtr(1);
+                            }
+
+                            // 临时切换“是否包含其他虚拟桌面的窗口”（默认 Alt+V）
+                            if (vk == cfg.VdKey && mods == cfg.VdMods)
+                            {
+                                _inst._msg.Post(MsgWindow.WM_APP_VD, 0, 0);
+                                return new IntPtr(1);
+                            }
+
+                            // 关闭当前选中的窗口（默认 Alt+W）
+                            if (vk == cfg.CloseKey && mods == cfg.CloseMods)
+                            {
+                                _inst._msg.Post(MsgWindow.WM_APP_CLOSE, 0, 0);
+                                return new IntPtr(1);
+                            }
+
+                            bool swHeld = (mods & swMods) == swMods;
+
+                            // 数字 1..9：直选
+                            if (swHeld && vk >= Native.VK_1 && vk <= Native.VK_9)
+                            {
+                                _inst._msg.Post(MsgWindow.WM_APP_DIGIT, vk - Native.VK_1 + 1, 0);
+                                return new IntPtr(1);
+                            }
+
+                            // 方向键 / PageUp / PageDown / Home / End：移动选择并自动滚动
+                            if (swHeld)
+                            {
+                                int nav = 0;
+                                switch (vk)
+                                {
+                                    case Native.VK_LEFT: nav = 1; break;
+                                    case Native.VK_RIGHT: nav = 2; break;
+                                    case Native.VK_UP: nav = 3; break;
+                                    case Native.VK_DOWN: nav = 4; break;
+                                    case Native.VK_PRIOR: nav = 5; break;
+                                    case Native.VK_NEXT: nav = 6; break;
+                                    case Native.VK_HOME: nav = 7; break;
+                                    case Native.VK_END: nav = 8; break;
+                                }
+                                if (nav != 0)
+                                {
+                                    _inst._msg.Post(MsgWindow.WM_APP_NAV, nav, 0);
+                                    return new IntPtr(1);
+                                }
                             }
                         }
 
@@ -361,6 +382,31 @@ namespace AltTabTerminator
 
             return Native.CallNextHookEx(
                 _inst != null ? _inst._hook : IntPtr.Zero, nCode, wParam, lParam);
+        }
+
+        /// <summary>虚拟键码 → 修饰键位（非修饰键返回 0）。</summary>
+        private static int ModBitOf(int vk)
+        {
+            switch (vk)
+            {
+                case Native.VK_MENU:
+                case Native.VK_LMENU:
+                case Native.VK_RMENU:
+                    return HotkeySpec.MOD_ALT;
+                case Native.VK_CONTROL:
+                case Native.VK_LCONTROL:
+                case Native.VK_RCONTROL:
+                    return HotkeySpec.MOD_CTRL;
+                case Native.VK_SHIFT:
+                case Native.VK_LSHIFT:
+                case Native.VK_RSHIFT:
+                    return HotkeySpec.MOD_SHIFT;
+                case Native.VK_LWIN:
+                case Native.VK_RWIN:
+                    return HotkeySpec.MOD_WIN;
+                default:
+                    return 0;
+            }
         }
 
         // ==================== 枚举（当前屏 / 全部屏） ====================
@@ -445,6 +491,8 @@ namespace AltTabTerminator
             // 定位基准与 DPI 缩放一律取鼠标所在屏，避免面板压在屏幕接缝被劈成两半。
             Rectangle work = Native.GetMonitorRect(mon, true);
             IntPtr scopeMon = mon;
+            _lastWork = work;
+            _lastMon = scopeMon;
             try
             {
                 _panel.Configure(_cfg, all);
@@ -476,6 +524,47 @@ namespace AltTabTerminator
             if (idx < 0 || idx >= _items.Count) return;
             _sel = idx;
             TrySelect(_sel);
+        }
+
+        /// <summary>关闭快捷键：关闭当前选中窗口。</summary>
+        private void OnCloseSelected()
+        {
+            if (!_open || _panel == null) return;
+            CloseItemAt(_sel);
+        }
+
+        /// <summary>卡片右上角关闭按钮：关闭指定窗口。</summary>
+        private void OnCloseRequested(IntPtr hwnd)
+        {
+            if (!_open || _panel == null) return;
+            int idx = _items.FindIndex(w => w.Hwnd == hwnd);
+            if (idx >= 0) CloseItemAt(idx);
+        }
+
+        /// <summary>
+        /// 向目标窗口发 WM_CLOSE（等效点它自己的关闭按钮），并把这张卡片从列表移除、按同一
+        /// 基准重排面板。窗口若有未保存内容会照常弹它自己的确认框，这里不越权。列表清空即退出。
+        /// </summary>
+        private void CloseItemAt(int idx)
+        {
+            if (idx < 0 || idx >= _items.Count) return;
+            IntPtr target = _items[idx].Hwnd;
+            try { Native.RequestClose(target); } catch { }
+
+            _items.RemoveAt(idx);
+            _warm = null;
+
+            if (_items.Count == 0)
+            {
+                OnEscape();
+                return;
+            }
+
+            if (_sel > idx) _sel--;
+            if (_sel >= _items.Count) _sel = _items.Count - 1;
+            if (_sel < 0) _sel = 0;
+
+            try { _panel.ShowList(_items, _sel, _lastWork, _lastMon, _scopeAll); } catch { }
         }
 
         /// <summary>方向键 / 翻页键：移动选择，面板会自动把选中项滚进视野。</summary>

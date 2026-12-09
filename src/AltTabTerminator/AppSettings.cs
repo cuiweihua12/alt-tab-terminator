@@ -37,6 +37,16 @@ namespace AltTabTerminator
         public bool ShowNumberBadges = true;          // 卡片序号角标（Alt+数字直选）
         public bool ShowAppSubtitle = true;           // 卡片底部显示应用名副标题
 
+        // ---- 快捷键（修饰键位掩码 + 主键虚拟键码，默认值见 HotkeySpec）----
+        public int SwitchMods = HotkeySpec.DefaultSwitchMods;
+        public int SwitchKey = HotkeySpec.DefaultSwitchKey;
+        public int CloseMods = HotkeySpec.DefaultCloseMods;
+        public int CloseKey = HotkeySpec.DefaultCloseKey;
+        public int ScopeMods = HotkeySpec.DefaultScopeMods;
+        public int ScopeKey = HotkeySpec.DefaultScopeKey;
+        public int VdMods = HotkeySpec.DefaultVdMods;
+        public int VdKey = HotkeySpec.DefaultVdKey;
+
         private static string ConfigDir
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AltTabTerminator"); }
@@ -75,6 +85,15 @@ namespace AltTabTerminator
                 s.RunAtStartup = GetBool(map, "RunAtStartup", false);
                 s.ShowNumberBadges = GetBool(map, "ShowNumberBadges", true);
                 s.ShowAppSubtitle = GetBool(map, "ShowAppSubtitle", true);
+
+                s.SwitchMods = LoadMods(map, "SwitchMods", HotkeySpec.DefaultSwitchMods);
+                s.SwitchKey = LoadKey(map, "SwitchKey", HotkeySpec.DefaultSwitchKey);
+                s.CloseMods = LoadMods(map, "CloseMods", HotkeySpec.DefaultCloseMods);
+                s.CloseKey = LoadKey(map, "CloseKey", HotkeySpec.DefaultCloseKey);
+                s.ScopeMods = LoadMods(map, "ScopeMods", HotkeySpec.DefaultScopeMods);
+                s.ScopeKey = LoadKey(map, "ScopeKey", HotkeySpec.DefaultScopeKey);
+                s.VdMods = LoadMods(map, "VdMods", HotkeySpec.DefaultVdMods);
+                s.VdKey = LoadKey(map, "VdKey", HotkeySpec.DefaultVdKey);
             }
             catch
             {
@@ -97,7 +116,11 @@ namespace AltTabTerminator
                     "Theme=" + (int)Theme,
                     "RunAtStartup=" + (RunAtStartup ? "1" : "0"),
                     "ShowNumberBadges=" + (ShowNumberBadges ? "1" : "0"),
-                    "ShowAppSubtitle=" + (ShowAppSubtitle ? "1" : "0")
+                    "ShowAppSubtitle=" + (ShowAppSubtitle ? "1" : "0"),
+                    "SwitchMods=" + SwitchMods, "SwitchKey=" + SwitchKey,
+                    "CloseMods=" + CloseMods, "CloseKey=" + CloseKey,
+                    "ScopeMods=" + ScopeMods, "ScopeKey=" + ScopeKey,
+                    "VdMods=" + VdMods, "VdKey=" + VdKey
                 };
                 File.WriteAllLines(ConfigPath, lines);
             }
@@ -185,6 +208,20 @@ namespace AltTabTerminator
             v = v.Trim();
             return v == "1" || v.Equals("true", StringComparison.OrdinalIgnoreCase)
                 || v.Equals("yes", StringComparison.OrdinalIgnoreCase) || v == "是";
+        }
+
+        // 快捷键越界 / 缺修饰键时回退默认：用户手改配置文件写入非法值后，
+        // 钩子会永远匹配不上（表现为“所有快捷键按了都没反应”），这里从根上挡掉。
+        private static int LoadMods(Dictionary<string, string> m, string k, int def)
+        {
+            int v = GetInt(m, k, def);
+            return HotkeySpec.IsValidMods(v) ? v : def;
+        }
+
+        private static int LoadKey(Dictionary<string, string> m, string k, int def)
+        {
+            int v = GetInt(m, k, def);
+            return HotkeySpec.IsValidKey(v) ? v : def;
         }
 
         private static T ClampEnum<T>(int v) where T : struct

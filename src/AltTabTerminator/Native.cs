@@ -20,6 +20,7 @@ namespace AltTabTerminator
         public const int WM_SYSKEYUP = 0x0105;
         public const int WM_CANCELMODE = 0x001F;
         public const int WM_ERASEBKGND = 0x0014;
+        public const int WM_CLOSE = 0x0010;
 
         public const int VK_TAB = 0x09;
         public const int VK_SHIFT = 0x10;
@@ -33,6 +34,12 @@ namespace AltTabTerminator
         public const int VK_9 = 0x39;
         public const int VK_OEM_3 = 0xC0;   // ` ~ 键（Tab 上方）
         public const int VK_V = 0x56;       // V 键（临时切换虚拟桌面范围）
+        public const int VK_W = 0x57;       // W 键（默认关闭选中窗口）
+        public const int VK_CONTROL = 0x11; // 修饰键识别（钩子自记状态）
+        public const int VK_LCONTROL = 0xA2;
+        public const int VK_RCONTROL = 0xA3;
+        public const int VK_LWIN = 0x5B;
+        public const int VK_RWIN = 0x5C;
         // 方向键 / 翻页键（面板打开时用于移动选择并滚动）
         public const int VK_PRIOR = 0x21;   // PageUp
         public const int VK_NEXT = 0x22;    // PageDown
@@ -418,6 +425,16 @@ namespace AltTabTerminator
         public static bool IsDown(int vk)
         {
             return (GetAsyncKeyState(vk) & 0x8000) != 0;
+        }
+
+        /// <summary>
+        /// 请求关闭窗口：向目标发 WM_CLOSE，与用户点该窗口自己的关闭按钮等效。
+        /// 目标若有未保存内容，会照常弹出它自己的确认框，这里不越权处理。
+        /// </summary>
+        public static void RequestClose(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+            try { PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); } catch { }
         }
 
         /// <summary>取窗口图标（不销毁原始句柄）。</summary>

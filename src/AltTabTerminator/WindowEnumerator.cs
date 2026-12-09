@@ -142,7 +142,8 @@ namespace AltTabTerminator
                     return true;
                 if (Native.IsWindowOnCurrentVirtualDesktop(hwnd))
                     return true;
-                // 确属其他虚拟桌面的窗口：放行但打标，面板侧不能用 DWM 实时缩略图（cloaked 窗口渲染为纯黑）
+                // 确属其他虚拟桌面的窗口：放行但打标。cloaked 窗口仍由 DWM 合成，面板侧同样可注册
+                // DWM 实时缩略图；仅 DWM 失败时才退回静态快照。
                 otherDesktop = true;
             }
 

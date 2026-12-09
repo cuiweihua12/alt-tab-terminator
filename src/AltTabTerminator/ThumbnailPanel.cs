@@ -261,11 +261,8 @@ namespace AltTabTerminator
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 
-            // 后台预抓静态快照：只有“位于其他虚拟桌面”的窗口才需要静态图顶替——普通窗口走
-            // DWM 实时画面、最小化窗口系统不提供可用画面（改用图标占位），两者抓了都用不上。
-            // 限流并发，弹出不卡；面板隐藏即释放，不长期占内存。
-            for (int i = 0; i < _items.Count; i++)
-                if (_items[i].IsOtherDesktop && !_items[i].IsMinimized) QueuePrefetch(_items[i].Hwnd);
+            // 三类窗口统一由 UpdateThumbnails 注册 DWM 实时缩略图；只有个别窗口 DWM 注册失败时，
+            // 才会在那里按需后台抓 PrintWindow 静态快照兜底，不再一弹出就给跨桌面窗口统一预抓。
         }
 
         private static float GetScaleAtPoint(Point p)
@@ -582,22 +579,11 @@ namespace AltTabTerminator
                 bool inView = view.Contains(cell);
                 if (!inView && cell.Height > view.Height) inView = cell.IntersectsWith(view);
 
-                // 最小化窗口、其他虚拟桌面(cloaked)窗口都没有可用的 DWM 实时合成表面：
-                // cloaked 窗口的实时缩略图会被渲染成纯黑（表现为“多出两个空白选项框”），
-                // 统一注销实时缩略图、改走静态捕获；抓不到时 DrawCard 画文字占位。
-                if (it.IsMinimized || it.IsOtherDesktop)
-                {
-                    IntPtr oldThumb;
-                    if (_thumbs.TryGetValue(it.Hwnd, out oldThumb))
-                    {
-                        try { Native.DwmUnregisterThumbnail(oldThumb); } catch { }
-                        _thumbs.Remove(it.Hwnd);
-                    }
-                    // 最小化窗口系统不提供可用画面（抓了也只有标题栏残影），直接走图标占位、不再白抓；
-                    // 只有位于其他虚拟桌面的窗口才值得后台抓静态快照。抓取在后台，不阻塞 UI。
-                    if (it.IsOtherDesktop && !it.IsMinimized) QueuePrefetch(it.Hwnd);
-                    continue;
-                }
+                // 普通 / 最小化 / 其他虚拟桌面(cloaked) 窗口统一走 DWM 实时缩略图。DWM 对这三类
+                // 窗口都保留合成表面：最小化窗口给的是还原态缓存画面、跨桌面窗口仍是完整表面
+                // （微软文档明确 cloaked 窗口“still composed by DWM”，原生 Alt+Tab、任务栏悬停
+                // 都走这条路）。早年看到的“纯黑/空白框”其实是 UWP 幽灵窗口，被错套到真实窗口上。
+                // 仅当下方 DwmRegisterThumbnail 失败，才退回 PrintWindow 静态快照 / 图标占位。
 
                 IntPtr thumb;
                 if (!_thumbs.TryGetValue(it.Hwnd, out thumb))
@@ -632,6 +618,13 @@ namespace AltTabTerminator
         {
             foreach (var kv in _thumbs) { try { Native.DwmUnregisterThumbnail(kv.Value); } catch { } }
             _thumbs.Clear();
+        }
+
+        // 该窗口当前是否持有有效的 DWM 实时缩略图（普通 / 最小化 / 跨桌面窗口都可能为 true）。
+        private bool HasLiveThumb(IntPtr hwnd)
+        {
+            IntPtr t;
+            return _thumbs.TryGetValue(hwnd, out t) && t != IntPtr.Zero;
         }
 
         private static Rectangle FitTarget(WindowInfo it, Rectangle cell)
@@ -720,9 +713,12 @@ namespace AltTabTerminator
 
             // 静态快照统一按“位图自身比例”等比缩放并居中，再裁剪到缩略区内：无论位图尺寸/
             // 比例如何，都完整落在缩略区、不越界、不被非等比拉伸（根治“只显示一部分/被放大”）。
+            // 已有 DWM 实时缩略图时，缩略区由 DWM 合成层覆盖，绝不再画静态快照/文字/图标，
+            // 否则两层内容叠在一起。只有 DWM 不可用（live=false）才走下面的兜底绘制。
+            bool live = HasLiveThumb(it.Hwnd);
             bool drawn = false;
             Bitmap cap;
-            if (_captures.TryGetValue(it.Hwnd, out cap) && cap != null)
+            if (!live && _captures.TryGetValue(it.Hwnd, out cap) && cap != null)
             {
                 var clip = g.Save();
                 g.SetClip(cell, CombineMode.Intersect);
@@ -734,7 +730,7 @@ namespace AltTabTerminator
                 drawn = true;
             }
 
-            if (!drawn && it.IsOtherDesktop)
+            if (!live && !drawn && it.IsOtherDesktop)
             {
                 TextRenderer.DrawText(g, "位于其他虚拟桌面", _subFont, cell, _pal.SubTextColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
@@ -742,8 +738,8 @@ namespace AltTabTerminator
                 drawn = true;
             }
 
-            // 最小化窗口系统不提供可用画面（抓不到有效快照），用放大的应用图标占位，避免一块纯黑。
-            if (!drawn && it.IsMinimized)
+            // 仅当该窗口连 DWM 实时缩略图都拿不到时，最小化窗口才用放大的应用图标占位，避免一块纯黑。
+            if (!live && !drawn && it.IsMinimized)
                 DrawIconPlaceholder(g, it, cell);
 
             using (var pen = new Pen(_pal.ThumbBorder))

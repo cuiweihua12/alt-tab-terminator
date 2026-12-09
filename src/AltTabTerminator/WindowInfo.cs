@@ -13,7 +13,7 @@ namespace AltTabTerminator
         public string Title = "";
         public string AppName = "";
         public bool IsMinimized;
-        public bool IsOtherDesktop;   // 位于其他虚拟桌面（DWM cloaked）：实时缩略图为纯黑，需静态捕获/占位
+        public bool IsOtherDesktop;   // 位于其他虚拟桌面（DWM cloaked，但仍由 DWM 合成，实时缩略图可用）
         public Rectangle Rect;
 
         // 进程友好名按 pid 缓存：同一个应用的多个窗口（如多个 Trae / 浏览器窗口）
@@ -81,10 +81,27 @@ namespace AltTabTerminator
             };
             if (string.IsNullOrEmpty(info.AppName))
                 info.AppName = Native.GetClassNameOf(hwnd);
+
+            // 最小化窗口的扩展边框 / GetWindowRect 是 (-32000) 处的无效小矩形，会让缩略图等比
+            // 目标框算错（画面被放大/变形）。改用“还原位置矩形”作为其几何尺寸——它和 DWM 为
+            // 最小化窗口保留的缓存合成表面宽高一致，原生 Alt+Tab 显示的正是这张还原态画面。
+            if (info.IsMinimized)
+            {
+                var wp = new Native.WINDOWPLACEMENT();
+                wp.length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                if (Native.GetWindowPlacement(hwnd, ref wp))
+                {
+                    var nr = wp.rcNormalPosition;
+                    int rw = nr.Right - nr.Left;
+                    int rh = nr.Bottom - nr.Top;
+                    if (rw > 0 && rh > 0)
+                        info.Rect = new Rectangle(nr.Left, nr.Top, rw, rh);
+                }
+            }
             return info;
         }
 
-        /// <summary>抓一张窗口的静态位图（主要给最小化窗口用）。失败或全黑返回 null。</summary>
+        /// <summary>抓一张窗口的静态位图，仅作为 DWM 实时缩略图注册失败时的兜底。失败或全黑返回 null。</summary>
         public static Bitmap CaptureBitmap(IntPtr hwnd, int maxW, int maxH)
         {
             try

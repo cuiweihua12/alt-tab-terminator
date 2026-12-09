@@ -228,7 +228,7 @@ namespace AltTabTerminator
             };
             acrylic = new CheckBox
             {
-                Text = "面板背景使用毛玻璃（亚克力；缩略图异常时可关闭）",
+                Text = "面板背景使用毛玻璃（亚克力；较吃性能，卡顿时可关闭）",
                 Left = 14, Top = 120, Width = g.Width - 28,
                 Checked = _settings.UseAcrylic
             };

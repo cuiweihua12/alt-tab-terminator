@@ -110,6 +110,10 @@ namespace AltTabTerminator
         private bool _allMonitors;
         private bool _acrylic = true;
 
+        // 亚克力 / 双缓冲的实际应用状态：避免每次弹出都重复 SetStyle + EnableAcrylic + 整窗重绘。
+        private bool? _styleGlass;
+        private string _appliedBackdrop;
+
         // 亚克力 tint 基色（不含 Alpha）。Alpha 由设置里的“面板背景不透明度”换算：
         // 越小越透。默认 40%（约 102/255），比旧的 59% 明显更透。
         private static readonly Color AcrylicBaseLight = Color.FromArgb(255, 244, 245, 247);
@@ -131,6 +135,20 @@ namespace AltTabTerminator
         private int _contentH, _viewH;
         private int _scroll;
         private int _maxScroll;
+
+        // ---- 缩略图层冻结（根治滚动/切换错位）----
+        // DWM 实时缩略图是独立合成层：DwmUpdateThumbnailProperties 立即生效，而 GDI 卡片层
+        // 重绘是异步的，两者不可能“同帧提交”，滚动时必然出现“卡片框已移、缩略图未移”的错位。
+        // 做法：滚动/选择变化期间先隐藏全部实时缩略图，GDI 层用静态快照渲染（单层，天然同步）；
+        // 滚动停止 ThumbFreezeMs 后再一次性把实时缩略图定位到位。
+        private const int ThumbFreezeMs = 220;
+        private System.Windows.Forms.Timer _freezeTimer;
+        private bool _thumbFrozen;
+
+        // 静态快照后台预抓（滚动冻结期间顶替实时缩略图）。限流并发，避免弹出瞬间 CPU 飙高。
+        private static readonly System.Threading.SemaphoreSlim _prefetchGate
+            = new System.Threading.SemaphoreSlim(2, 2);
+        private readonly HashSet<IntPtr> _prefetching = new HashSet<IntPtr>();
 
         private readonly Dictionary<IntPtr, IntPtr> _thumbs = new Dictionary<IntPtr, IntPtr>();
         private readonly Dictionary<IntPtr, Bitmap> _captures = new Dictionary<IntPtr, Bitmap>();
@@ -236,10 +254,18 @@ namespace AltTabTerminator
         private void ApplyBackdropMode()
         {
             bool glass = _acrylic;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, !glass);
-            try { UpdateStyles(); } catch { }
+            if (_styleGlass != glass)
+            {
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, !glass);
+                try { UpdateStyles(); } catch { }
+                _styleGlass = glass;
+            }
 
-            if (!IsHandleCreated) return;
+            if (!IsHandleCreated) { _appliedBackdrop = null; return; }
+
+            // 状态未变则不重复应用：每次弹出都 EnableAcrylic + 整窗重绘是“弹出变慢”的主因之一。
+            string key = glass ? ("A" + GlassTint().ToArgb().ToString()) : "S";
+            if (key == _appliedBackdrop) return;
 
             if (glass)
             {
@@ -251,8 +277,12 @@ namespace AltTabTerminator
                 {
                     // 系统不支持亚克力：回退实色底，保证面板仍可读
                     _acrylic = false;
-                    SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
-                    try { UpdateStyles(); } catch { }
+                    if (_styleGlass != false)
+                    {
+                        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+                        try { UpdateStyles(); } catch { }
+                        _styleGlass = false;
+                    }
                     Native.DisableAcrylic(Handle);
                 }
             }
@@ -260,14 +290,18 @@ namespace AltTabTerminator
             {
                 Native.DisableAcrylic(Handle);
             }
+            _appliedBackdrop = _acrylic ? ("A" + GlassTint().ToArgb().ToString()) : "S";
         }
 
-        /// <summary>亚克力模式整窗重绘并清玻璃层脏区，杜绝滚动/选中残影。</summary>
+        /// <summary>
+        /// 亚克力模式失效整窗（含玻璃脏区）。刻意不用 RDW_UPDATENOW：
+        /// 同步整窗重绘会在切换/滚动时闪屏，异步失效交给消息泵合并更稳、也更快。
+        /// </summary>
         private void RefreshGlass()
         {
             if (IsHandleCreated && _acrylic)
                 Native.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero,
-                    Native.RDW_INVALIDATE | Native.RDW_ERASE | Native.RDW_UPDATENOW);
+                    Native.RDW_INVALIDATE | Native.RDW_ERASE);
             else
                 Invalidate();
         }
@@ -327,24 +361,27 @@ namespace AltTabTerminator
             int y = anchorWork.Top + (anchorWork.Height - _panelH) / 2;
             Location = new Point(x, y);
 
+            _thumbFrozen = false;
+            if (_freezeTimer != null) _freezeTimer.Stop();
             UpdateThumbnails();
 
             _hoverArmed = false;
             _anchorMouse = Cursor.Position;
 
-            RefreshGlass();
+            Invalidate();
             if (!Visible) Show();
 
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 
-            if (_acrylic)
-            {
-                // 部分系统要求窗口可见后亚克力 tint 才稳定，这里补一次
-                Native.EnableAcrylic(Handle, GlassTint());
-                Native.TrySetSystemRoundCorner(Handle);
-            }
+            // 亚克力在窗口可见后才稳定；状态未变时内部直接返回，不再每次弹出重复应用。
+            ApplyBackdropMode();
+
+            // 一次性异步失效整窗，取代原先两次同步整窗重绘（RDW_UPDATENOW），显著缩短弹出耗时。
             RefreshGlass();
+
+            // 后台预抓静态快照：滚动冻结期间用快照顶替实时缩略图，保证滚动单层、不错位、不闪。
+            for (int i = 0; i < _items.Count; i++) QueuePrefetch(_items[i].Hwnd);
         }
 
         private static float GetScaleAtPoint(Point p)
@@ -379,29 +416,118 @@ namespace AltTabTerminator
             Invalidate(new Rectangle(0, ContentTop, ClientSize.Width, Math.Max(1, _viewH)));
         }
 
+        /// <summary>
+        /// 冻结实时缩略图层：隐藏全部 DWM 缩略图并起一个一次性计时（ThumbFreezeMs）。
+        /// 冻结期间 GDI 卡片层用静态快照渲染，滚动/切换过程中只有一层在动，天然同步、不错位。
+        /// </summary>
+        private void FreezeThumbnails()
+        {
+            HideAllThumbnails();
+            _thumbFrozen = true;
+            if (_freezeTimer == null)
+            {
+                _freezeTimer = new System.Windows.Forms.Timer();
+                _freezeTimer.Interval = ThumbFreezeMs;
+                _freezeTimer.Tick += OnFreezeTick;
+            }
+            _freezeTimer.Stop();
+            _freezeTimer.Start();
+        }
+
+        private void OnFreezeTick(object sender, EventArgs e)
+        {
+            if (_freezeTimer != null) _freezeTimer.Stop();
+            _thumbFrozen = false;
+            if (!Visible || !IsHandleCreated) return;
+            // 滚动已停止：把实时缩略图一次性定位到最终位置并显示，接替静态快照。
+            UpdateThumbnails();
+        }
+
+        private void HideAllThumbnails()
+        {
+            foreach (var kv in _thumbs)
+            {
+                try
+                {
+                    var props = new Native.DWM_THUMBNAIL_PROPERTIES();
+                    props.dwFlags = Native.DWM_TNP_VISIBLE;
+                    props.fVisible = false;
+                    Native.DwmUpdateThumbnailProperties(kv.Value, ref props);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// 后台预抓某窗口的静态快照（滚动冻结期间顶替实时缩略图）。限流并发、按句柄去重，
+        /// 抓完回到 UI 线程缓存并只失效对应那张卡片；抓不到就跳过，绝不阻塞 UI。
+        /// </summary>
+        private void QueuePrefetch(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            if (_captures.ContainsKey(hwnd)) return;
+            if (_prefetching.Contains(hwnd)) return;
+            _prefetching.Add(hwnd);
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                Bitmap bmp = null;
+                try
+                {
+                    _prefetchGate.Wait();
+                    try
+                    {
+                        if (Native.IsWindow(hwnd)) bmp = WindowInfo.CaptureBitmap(hwnd, 960, 640);
+                    }
+                    finally { _prefetchGate.Release(); }
+                }
+                catch { bmp = null; }
+
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _prefetching.Remove(hwnd);
+                        if (bmp == null) return;
+                        if (!IsHandleCreated || !Native.IsWindow(hwnd) || _captures.ContainsKey(hwnd))
+                        {
+                            bmp.Dispose();
+                            return;
+                        }
+                        _captures[hwnd] = bmp;
+                        for (int k = 0; k < _items.Count; k++)
+                        {
+                            if (_items[k].Hwnd == hwnd) { InvalidateCard(k); break; }
+                        }
+                    }));
+                }
+                catch { if (bmp != null) bmp.Dispose(); }
+            });
+        }
+
         public void SelectIndex(int idx)
         {
             int old = _sel;
             _sel = idx;
             if (EnsureVisible(idx))
             {
-                // 顺序关键：先让 DWM 收到缩略图新位置，再异步失效 GDI 卡片层，
-                // 两层在同一帧一起提交，避免“GDI 已移、DWM 未移”的一帧错位；
-                // 且只失效内容视口异步重绘，不再同步整窗重绘（RDW_UPDATENOW 会闪）。
-                UpdateThumbnails();
+                // 滚动发生：冻结实时缩略图层，GDI 层用静态快照滚动，停止后再一次性定位实时缩略图。
+                // “两层同帧提交”在 Win32 下不可能实现（DWM 立即、GDI 异步），冻结才是根治。
+                FreezeThumbnails();
                 InvalidateView();
             }
             else
             {
-                // 仅选中变化：只失效新旧两张卡片，避免整窗重绘造成的闪屏
+                // 仅选中变化：只失效新旧两张卡片。不调用 Update()——同步重绘在单缓冲下会闪。
                 InvalidateCard(old);
                 InvalidateCard(idx);
-                Update();
             }
         }
 
         public void HidePanel()
         {
+            _thumbFrozen = false;
+            if (_freezeTimer != null) _freezeTimer.Stop();
             if (Visible) Hide();
         }
 
@@ -472,15 +598,13 @@ namespace AltTabTerminator
         }
 
         /// <summary>
-        /// 布局结构变化时调用：释放全部 DWM 实时缩略图并丢弃静态捕获，
-        /// 强制下一帧按新卡片位置重新注册/抓取，彻底避免列数变化后的错位与黑块。
-        /// 图标缓存与窗口内容无关，保留即可。
+        /// 布局结构变化时调用：释放全部 DWM 实时缩略图（下一帧按新卡片位置重新注册）。
+        /// 静态快照与面板布局无关，保留复用，避免 Alt+V 之后滚动时无快照可用。
+        /// 图标缓存同理保留。
         /// </summary>
         private void ResetThumbnailLayout()
         {
             ReleaseAllThumbnails();
-            foreach (var b in _captures.Values) if (b != null) b.Dispose();
-            _captures.Clear();
         }
 
         private int ContentTop { get { return _padY; } }
@@ -593,6 +717,8 @@ namespace AltTabTerminator
 
         private void UpdateThumbnails()
         {
+            // 冻结期间不触碰实时缩略图层：统一由 OnFreezeTick 解冻后一次性定位，避免滚动中反复跳动。
+            if (_thumbFrozen) return;
             Rectangle view = new Rectangle(0, ContentTop, ClientSize.Width, _viewH);
             for (int i = 0; i < _items.Count; i++)
             {
@@ -616,11 +742,8 @@ namespace AltTabTerminator
                         try { Native.DwmUnregisterThumbnail(oldThumb); } catch { }
                         _thumbs.Remove(it.Hwnd);
                     }
-                    if (!_captures.ContainsKey(it.Hwnd))
-                    {
-                        var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
-                        if (bmp != null) _captures[it.Hwnd] = bmp;
-                    }
+                    // 不再在 UI 线程同步 PrintWindow（那会拖慢弹出）：交给后台预抓，抓到再局部失效。
+                    QueuePrefetch(it.Hwnd);
                     continue;
                 }
 
@@ -637,11 +760,7 @@ namespace AltTabTerminator
                     else
                     {
                         thumb = IntPtr.Zero;
-                        if (!_captures.ContainsKey(it.Hwnd))
-                        {
-                            var bmp = WindowInfo.CaptureBitmap(it.Hwnd, 1400, 900);
-                            if (bmp != null) _captures[it.Hwnd] = bmp;
-                        }
+                        QueuePrefetch(it.Hwnd);
                     }
                 }
 
@@ -936,7 +1055,7 @@ namespace AltTabTerminator
                 _sel = i;
                 InvalidateCard(old);
                 InvalidateCard(i);
-                Update();
+                // 不调用 Update()：单缓冲（亚克力）下同步重绘会造成“切换时闪一下”，改异步交给消息泵。
             }
         }
 
@@ -951,8 +1070,8 @@ namespace AltTabTerminator
             if (_scroll > _maxScroll) _scroll = _maxScroll;
             if (_scroll != old)
             {
-                // 与 SelectIndex 一致：先定位 DWM 缩略图层，再异步失效内容视口，两层同帧提交。
-                UpdateThumbnails();
+                // 与 SelectIndex 一致：冻结实时缩略图层，GDI 层用静态快照滚动，停止后再定位实时缩略图。
+                FreezeThumbnails();
                 InvalidateView();
             }
         }
@@ -975,6 +1094,7 @@ namespace AltTabTerminator
                 _captures.Clear();
                 foreach (var b in _icons.Values) if (b != null) b.Dispose();
                 _icons.Clear();
+                if (_freezeTimer != null) { _freezeTimer.Stop(); _freezeTimer.Dispose(); _freezeTimer = null; }
                 _titleFont.Dispose();
                 _titleFontBold.Dispose();
                 _subFont.Dispose();

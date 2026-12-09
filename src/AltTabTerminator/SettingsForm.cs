@@ -204,16 +204,16 @@ namespace AltTabTerminator
                 Checked = _settings.UseAcrylic
             };
 
-            // 面板背景不透明度滑条：越小越透（10%~90%），实时刷新右侧百分比
+            // 面板背景不透明度滑条：越左越透（0=全透磨砂，90 近实色），实时刷新右侧百分比
             int gp = _settings.GlassOpacityPercent;
-            if (gp < 10) gp = 10;
+            if (gp < 0) gp = 0;
             if (gp > 90) gp = 90;
 
             var lblOpacity = new Label { Text = "面板不透明度：", Left = 14, Top = 158, AutoSize = true };
             glassOpacity = new TrackBar
             {
                 Left = 104, Top = 146, Width = 232, Height = 45,
-                Minimum = 10, Maximum = 90, TickFrequency = 10,
+                Minimum = 0, Maximum = 90, TickFrequency = 10,
                 SmallChange = 5, LargeChange = 10, Value = gp,
                 AutoSize = false
             };
@@ -285,7 +285,7 @@ namespace AltTabTerminator
                 _settings.ShowNumberBadges = _badges.Checked;
                 _settings.ShowAppSubtitle = _subtitle.Checked;
                 _settings.UseAcrylic = _acrylic.Checked;
-                _settings.GlassOpacityPercent = Math.Max(10, Math.Min(90, _glassOpacity.Value));
+                _settings.GlassOpacityPercent = Math.Max(0, Math.Min(90, _glassOpacity.Value));
 
                 _settings.Save();
                 AppSettings.SetStartup(_startup.Checked);

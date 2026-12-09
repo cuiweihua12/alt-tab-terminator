@@ -32,14 +32,14 @@ namespace AltTabTerminator
             return new Palette
             {
                 PanelBack = Color.FromArgb(31, 31, 31),
-                PanelBorder = Color.FromArgb(60, 60, 60),
+                PanelBorder = Color.FromArgb(88, 88, 88),
                 HeaderText = Color.FromArgb(255, 255, 255),
                 HeaderHint = Color.FromArgb(168, 168, 168),
                 CardBack = Color.FromArgb(45, 45, 45),
-                CardBorder = Color.FromArgb(60, 60, 60),
-                SelCardBack = Color.FromArgb(53, 53, 53),
-                SelBorder = Color.FromArgb(76, 194, 255),
-                Glow = Color.FromArgb(51, 76, 194, 255),
+                CardBorder = Color.FromArgb(96, 96, 96),
+                SelCardBack = Color.FromArgb(40, 88, 122),
+                SelBorder = Color.FromArgb(110, 210, 255),
+                Glow = Color.FromArgb(110, 90, 200, 255),
                 TextColor = Color.FromArgb(255, 255, 255),
                 SubTextColor = Color.FromArgb(178, 178, 178),
                 BadgeBack = Color.FromArgb(64, 64, 64),
@@ -56,14 +56,14 @@ namespace AltTabTerminator
             return new Palette
             {
                 PanelBack = Color.FromArgb(243, 244, 246),
-                PanelBorder = Color.FromArgb(206, 209, 214),
+                PanelBorder = Color.FromArgb(176, 182, 190),
                 HeaderText = Color.FromArgb(32, 34, 38),
                 HeaderHint = Color.FromArgb(110, 114, 120),
                 CardBack = Color.FromArgb(255, 255, 255),
-                CardBorder = Color.FromArgb(214, 217, 222),
-                SelCardBack = Color.FromArgb(232, 246, 255),
-                SelBorder = Color.FromArgb(0, 120, 215),
-                Glow = Color.FromArgb(46, 0, 120, 215),
+                CardBorder = Color.FromArgb(178, 184, 192),
+                SelCardBack = Color.FromArgb(210, 238, 255),
+                SelBorder = Color.FromArgb(0, 96, 184),
+                Glow = Color.FromArgb(96, 0, 100, 200),
                 TextColor = Color.FromArgb(28, 30, 34),
                 SubTextColor = Color.FromArgb(110, 114, 120),
                 BadgeBack = Color.FromArgb(226, 229, 234),
@@ -99,9 +99,9 @@ namespace AltTabTerminator
         {
             switch (p)
             {
-                case CardSizePreset.Compact: return 208;
-                case CardSizePreset.Large: return 392;
-                default: return 268;
+                case CardSizePreset.Compact: return 268;
+                case CardSizePreset.Large: return 520;
+                default: return 392;
             }
         }
 
@@ -137,6 +137,7 @@ namespace AltTabTerminator
         private readonly Dictionary<IntPtr, Bitmap> _icons = new Dictionary<IntPtr, Bitmap>();
 
         private readonly Font _titleFont;
+        private readonly Font _titleFontBold;
         private readonly Font _subFont;
         private readonly Font _badgeFont;
 
@@ -156,6 +157,7 @@ namespace AltTabTerminator
                      | ControlStyles.ResizeRedraw, true);
 
             _titleFont = new Font(PickFamily(), 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+            _titleFontBold = new Font(PickFamily(), 10.5f, FontStyle.Bold, GraphicsUnit.Point);
             _subFont = new Font(PickFamily(), 8.25f, FontStyle.Regular, GraphicsUnit.Point);
             _badgeFont = new Font(PickFamily(), 8.5f, FontStyle.Bold, GraphicsUnit.Point);
         }
@@ -195,8 +197,8 @@ namespace AltTabTerminator
         {
             Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
             int percent = _cfg != null ? _cfg.GlassOpacityPercent : 40;
-            if (percent < 5) percent = 5;
-            if (percent > 95) percent = 95;
+            if (percent < 0) percent = 0;
+            if (percent > 90) percent = 90;
             int alpha = (int)Math.Round(percent * 255.0 / 100.0);
             return Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B);
         }
@@ -499,13 +501,18 @@ namespace AltTabTerminator
 
         private void UpdateThumbnails()
         {
+            Rectangle view = new Rectangle(0, ContentTop, ClientSize.Width, _viewH);
             for (int i = 0; i < _items.Count; i++)
             {
                 var it = _items[i];
                 Rectangle cell = CardThumbRect(i);
                 Rectangle tr = FitTarget(it, cell);
+                bool inView = cell.IntersectsWith(view);
 
-                if (it.IsMinimized)
+                // 最小化窗口、其他虚拟桌面(cloaked)窗口都没有可用的 DWM 实时合成表面：
+                // cloaked 窗口的实时缩略图会被渲染成纯黑（表现为“多出两个空白选项框”），
+                // 统一注销实时缩略图、改走静态捕获；抓不到时 DrawCard 画文字占位。
+                if (it.IsMinimized || it.IsOtherDesktop)
                 {
                     IntPtr oldThumb;
                     if (_thumbs.TryGetValue(it.Hwnd, out oldThumb))
@@ -548,7 +555,7 @@ namespace AltTabTerminator
                     props.dwFlags = Native.DWM_TNP_RECTDESTINATION | Native.DWM_TNP_VISIBLE | Native.DWM_TNP_OPACITY;
                     props.rcDestination = Native.ToRECT(tr);
                     props.opacity = 255;
-                    props.fVisible = true;
+                    props.fVisible = inView;   // 滚出视口的实时缩略图必须隐藏，否则停留在旧位置形成黑块
                     Native.DwmUpdateThumbnailProperties(thumb, ref props);
                 }
             }
@@ -630,8 +637,8 @@ namespace AltTabTerminator
             {
                 using (var b = new SolidBrush(sel ? _pal.SelCardBack : _pal.CardBack))
                     g.FillPath(b, path);
-                using (var pen = new Pen(sel ? _pal.SelBorder : _pal.CardBorder,
-                                         sel ? Math.Max(1.5f, 1.5f * _scale) : Math.Max(1f, 1f * _scale)))
+                float borderW = sel ? Math.Max(2.5f, 2.5f * _scale) : Math.Max(1.2f, 1.2f * _scale);
+                using (var pen = new Pen(sel ? _pal.SelBorder : _pal.CardBorder, borderW))
                     g.DrawPath(pen, path);
             }
 
@@ -640,10 +647,16 @@ namespace AltTabTerminator
                 g.FillRectangle(b, cell);
 
             Bitmap cap;
-            if (_captures.TryGetValue(it.Hwnd, out cap))
+            if (_captures.TryGetValue(it.Hwnd, out cap) && cap != null)
             {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.DrawImage(cap, FitInside(cap.Size, cell));
+            }
+            else if (it.IsOtherDesktop)
+            {
+                TextRenderer.DrawText(g, "位于其他虚拟桌面", _subFont, cell, _pal.SubTextColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
 
             using (var pen = new Pen(_pal.ThumbBorder))
@@ -674,8 +687,8 @@ namespace AltTabTerminator
             if (sub)
             {
                 var titleRect = new Rectangle(textX, stripTop + S(2), titleW, S(20));
-                TextRenderer.DrawText(g, it.Title, _titleFont, titleRect,
-                    sel ? _pal.TextColor : _pal.TextColor,
+                TextRenderer.DrawText(g, it.Title, sel ? _titleFontBold : _titleFont, titleRect,
+                    _pal.TextColor,
                     TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
 
@@ -688,8 +701,8 @@ namespace AltTabTerminator
             else
             {
                 var titleRect = new Rectangle(textX, stripTop, titleW, _infoStripH);
-                TextRenderer.DrawText(g, it.Title, _titleFont, titleRect,
-                    sel ? _pal.TextColor : _pal.TextColor,
+                TextRenderer.DrawText(g, it.Title, sel ? _titleFontBold : _titleFont, titleRect,
+                    _pal.TextColor,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             }
@@ -720,12 +733,12 @@ namespace AltTabTerminator
 
         private void DrawGlow(Graphics g, Rectangle card)
         {
-            int spread = S(4);
+            int spread = S(6);
             for (int k = spread; k >= 1; k--)
             {
                 var r = new Rectangle(card.X - k, card.Y - k, card.Width + k * 2, card.Height + k * 2);
                 using (var path = RoundedRect(r, S(RadiusCard) + k))
-                using (var pen = new Pen(_pal.Glow, Math.Max(1f, 1f * _scale)))
+                using (var pen = new Pen(_pal.Glow, Math.Max(1.4f, 1.6f * _scale)))
                     g.DrawPath(pen, path);
             }
         }
@@ -807,6 +820,7 @@ namespace AltTabTerminator
                 foreach (var b in _icons.Values) if (b != null) b.Dispose();
                 _icons.Clear();
                 _titleFont.Dispose();
+                _titleFontBold.Dispose();
                 _subFont.Dispose();
                 _badgeFont.Dispose();
             }

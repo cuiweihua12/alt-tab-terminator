@@ -13,6 +13,7 @@ namespace AltTabTerminator
         public string Title = "";
         public string AppName = "";
         public bool IsMinimized;
+        public bool IsOtherDesktop;   // 位于其他虚拟桌面（DWM cloaked）：实时缩略图为纯黑，需静态捕获/占位
         public Rectangle Rect;
 
         // 进程友好名按 pid 缓存：同一个应用的多个窗口（如多个 Trae / 浏览器窗口）

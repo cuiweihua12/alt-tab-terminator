@@ -134,6 +134,7 @@ namespace AltTabTerminator
             // 勾选“显示其他虚拟桌面”时，仅放行确实位于其他虚拟桌面的窗口（否则它会被
             // 这条 cloaked 检查挡掉，表现为该选项“不太好使”）；
             // 当前桌面上 cloaked 的窗口仍是幽灵，照旧过滤。
+            bool otherDesktop = false;
             int cloaked;
             if (Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0)
             {
@@ -141,6 +142,8 @@ namespace AltTabTerminator
                     return true;
                 if (Native.IsWindowOnCurrentVirtualDesktop(hwnd))
                     return true;
+                // 确属其他虚拟桌面的窗口：放行但打标，面板侧不能用 DWM 实时缩略图（cloaked 窗口渲染为纯黑）
+                otherDesktop = true;
             }
 
             string cls = Native.GetClassNameOf(hwnd);
@@ -167,6 +170,7 @@ namespace AltTabTerminator
                 return true;
 
             var info = WindowInfo.FromHandle(hwnd);
+            info.IsOtherDesktop = otherDesktop;
             if (string.IsNullOrEmpty(info.Title))
                 info.Title = string.IsNullOrEmpty(info.AppName) ? "（无标题窗口）" : info.AppName;
 

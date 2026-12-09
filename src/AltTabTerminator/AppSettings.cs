@@ -37,7 +37,7 @@ namespace AltTabTerminator
         public bool ShowNumberBadges = true;          // 卡片序号角标（Alt+数字直选）
         public bool ShowAppSubtitle = true;           // 卡片底部显示应用名副标题
         public bool UseAcrylic = true;                // 面板背景毛玻璃（亚克力）
-        public int GlassOpacityPercent = 40;          // 面板背景不透明度（%）：越小越透（10~90）
+        public int GlassOpacityPercent = 40;          // 面板背景不透明度（%）：越小越透（0=全透磨砂~90）
 
         private static string ConfigDir
         {
@@ -78,7 +78,7 @@ namespace AltTabTerminator
                 s.ShowNumberBadges = GetBool(map, "ShowNumberBadges", true);
                 s.ShowAppSubtitle = GetBool(map, "ShowAppSubtitle", true);
                 s.UseAcrylic = GetBool(map, "UseAcrylic", true);
-                s.GlassOpacityPercent = Math.Max(10, Math.Min(90, GetInt(map, "GlassOpacityPercent", 40)));
+                s.GlassOpacityPercent = Math.Max(0, Math.Min(90, GetInt(map, "GlassOpacityPercent", 40)));
             }
             catch
             {

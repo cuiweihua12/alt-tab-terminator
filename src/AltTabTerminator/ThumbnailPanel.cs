@@ -218,6 +218,18 @@ namespace AltTabTerminator
         }
 
         /// <summary>
+        /// 内容网格视口的半透底色（亚克力模式）。取一个较低 alpha 的同色：
+        /// 既能在滚动重绘时盖住旧卡片残影，又仍能从缝隙透出模糊桌面，做到“透而不穿”。
+        /// </summary>
+        private Color GlassContentTint()
+        {
+            Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
+            // 固定约 34% 浓度：足以擦残影，又明显比卡片（不透明白）通透。
+            const int a = 86;
+            return Color.FromArgb(a, baseColor.R, baseColor.G, baseColor.B);
+        }
+
+        /// <summary>
         /// 在实色底与亚克力底之间切换。亚克力要求：关闭双缓冲、拦截 WM_ERASEBKGND、
         /// OnPaint 不铺不透明底；窗口保持非分层，DWM 实时缩略图才正常。
         /// </summary>
@@ -302,7 +314,10 @@ namespace AltTabTerminator
             // 句柄此时已建出：按当前设置应用 / 关闭亚克力（Configure 时句柄可能还没创建）
             ApplyBackdropMode();
 
-            ComputeLayout(anchorWork, _items.Count);
+            bool layoutChanged = ComputeLayout(anchorWork, _items.Count);
+            // 列数 / 是否可滚动 / 面板尺寸变化（如 Alt+V 增减窗口导致换行）时，
+            // 旧的 DWM 缩略图句柄不能按新列复用，整体释放后按新布局重建，避免挂错卡片、黑块。
+            if (layoutChanged) ResetThumbnailLayout();
             PruneCaches();
 
             ClientSize = new Size(_panelW, _panelH);
@@ -360,9 +375,10 @@ namespace AltTabTerminator
             _sel = idx;
             if (EnsureVisible(idx))
             {
-                // 滚动位置改变：所有卡片都要挪位，整体重绘并重定位缩略图
-                UpdateThumbnails();
+                // 滚动位置改变：必须先整窗重绘 GDI 卡片层（旧位置先被内容底清掉），
+                // 再按新 CardRect 定位 DWM 缩略图层。顺序反了两层会错位（滚到底错乱）。
                 RefreshGlass();
+                UpdateThumbnails();
             }
             else
             {
@@ -380,8 +396,13 @@ namespace AltTabTerminator
 
         // ==================== 布局 ====================
 
-        private void ComputeLayout(Rectangle work, int n)
+        // 返回 true 表示影响卡片网格排列的关键结构发生了变化（需要重建缩略图）。
+        private bool ComputeLayout(Rectangle work, int n)
         {
+            int oldCols = _cols;
+            bool oldScrollable = _maxScroll > 0;
+            int oldPW = _panelW, oldPH = _panelH;
+
             n = Math.Max(1, n);
             _padX = S(BasePad);
             _padY = S(BasePad);
@@ -433,6 +454,22 @@ namespace AltTabTerminator
             _panelH = Math.Min(maxH, Math.Max(S(180), _viewH + _padY * 2));
             _maxScroll = Math.Max(0, _contentH - _viewH);
             _scroll = 0;
+
+            bool scrollable = _maxScroll > 0;
+            return _cols != oldCols || scrollable != oldScrollable
+                || _panelW != oldPW || _panelH != oldPH;
+        }
+
+        /// <summary>
+        /// 布局结构变化时调用：释放全部 DWM 实时缩略图并丢弃静态捕获，
+        /// 强制下一帧按新卡片位置重新注册/抓取，彻底避免列数变化后的错位与黑块。
+        /// 图标缓存与窗口内容无关，保留即可。
+        /// </summary>
+        private void ResetThumbnailLayout()
+        {
+            ReleaseAllThumbnails();
+            foreach (var b in _captures.Values) if (b != null) b.Dispose();
+            _captures.Clear();
         }
 
         private int ContentTop { get { return _padY; } }
@@ -627,12 +664,19 @@ namespace AltTabTerminator
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            // 亚克力模式不铺不透明底色，毛玻璃才能从边距/标题栏/卡片缝隙透出来；
-            // 卡片本体仍画不透明白底，托住 DWM 实时缩略图。
+            // 非亚克力：铺整块不透明面板底。
+            // 亚克力：外边框距保持纯玻璃（透出桌面）；但内容网格视口铺一层半透同色底，
+            // 作用是滚动时旧位置的卡片有底色可被覆盖（亚克力模式拦了背景擦除，
+            // 不铺这层会留下擦不掉的卡片残影、滚到底两层错位）。卡片本体仍是不透明白底。
             if (!_acrylic)
             {
                 using (var b = new SolidBrush(_pal.PanelBack))
                     g.FillRectangle(b, ClientRectangle);
+            }
+            else if (_items.Count > 0)
+            {
+                using (var b = new SolidBrush(GlassContentTint()))
+                    g.FillRectangle(b, 0, ContentTop, ClientSize.Width, _viewH);
             }
 
             for (int i = 0; i < _items.Count; i++)
@@ -883,8 +927,9 @@ namespace AltTabTerminator
             if (_scroll > _maxScroll) _scroll = _maxScroll;
             if (_scroll != old)
             {
-                UpdateThumbnails();
+                // 先重绘 GDI 卡片层（含半透内容底，清掉旧位置残影），再同步缩略图层
                 RefreshGlass();
+                UpdateThumbnails();
             }
         }
 

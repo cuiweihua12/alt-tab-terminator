@@ -131,7 +131,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v8\n\n" +
+                "同屏 Alt+Tab 切换器 v10\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +

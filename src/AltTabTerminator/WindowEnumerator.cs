@@ -130,10 +130,18 @@ namespace AltTabTerminator
             }
             catch { }
 
-            // DWM 隐藏（UWP 幽灵窗口）
+            // DWM 隐藏（cloaked=2）：既包含 UWP 幽灵窗口，也包含“其他虚拟桌面上的窗口”。
+            // 勾选“显示其他虚拟桌面”时，仅放行确实位于其他虚拟桌面的窗口（否则它会被
+            // 这条 cloaked 检查挡掉，表现为该选项“不太好使”）；
+            // 当前桌面上 cloaked 的窗口仍是幽灵，照旧过滤。
             int cloaked;
             if (Native.DwmGetWindowAttribute(hwnd, Native.DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0)
-                return true;
+            {
+                if (!_showAllVirtualDesktops)
+                    return true;
+                if (Native.IsWindowOnCurrentVirtualDesktop(hwnd))
+                    return true;
+            }
 
             string cls = Native.GetClassNameOf(hwnd);
             if (cls == "Progman" || cls == "WorkerW"

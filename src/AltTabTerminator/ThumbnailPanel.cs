@@ -110,9 +110,10 @@ namespace AltTabTerminator
         private bool _allMonitors;
         private bool _acrylic = true;
 
-        // 亚克力 tint：带 Alpha，浅色/深色各一档（约 59% 不透明：透而不穿）
-        private static readonly Color AcrylicTintLight = Color.FromArgb(150, 244, 245, 247);
-        private static readonly Color AcrylicTintDark = Color.FromArgb(150, 32, 32, 34);
+        // 亚克力 tint 基色（不含 Alpha）。Alpha 由设置里的“面板背景不透明度”换算：
+        // 越小越透。默认 40%（约 102/255），比旧的 59% 明显更透。
+        private static readonly Color AcrylicBaseLight = Color.FromArgb(255, 244, 245, 247);
+        private static readonly Color AcrylicBaseDark = Color.FromArgb(255, 32, 32, 34);
 
         private List<WindowInfo> _items = new List<WindowInfo>();
         private int _sel;
@@ -192,7 +193,12 @@ namespace AltTabTerminator
 
         private Color GlassTint()
         {
-            return (_cfg != null && _cfg.ResolveDark()) ? AcrylicTintDark : AcrylicTintLight;
+            Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
+            int percent = _cfg != null ? _cfg.GlassOpacityPercent : 40;
+            if (percent < 5) percent = 5;
+            if (percent > 95) percent = 95;
+            int alpha = (int)Math.Round(percent * 255.0 / 100.0);
+            return Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B);
         }
 
         /// <summary>

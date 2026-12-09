@@ -1,17 +1,40 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 
 namespace AltTabTerminator
 {
     internal static class Program
     {
-        private static readonly string LogPath =
+        internal static readonly string LogPath =
             Path.Combine(Path.GetTempPath(), "AltTabTerminator.log");
+
+        /// <summary>单实例互斥体：两个实例会互相抢 Alt+Tab 接管，也可能互相占用同名窗口类。</summary>
+        private static Mutex _singleInstance;
 
         [STAThread]
         private static void Main()
         {
+            // 单实例保护放在最前：第二个实例若继续创建窗口，会与第一个实例争抢同一个
+            // 窗口类名（窗口类名在同一会话内唯一），注册时抛 1410「类已存在」。
+            bool createdNew = false;
+            try
+            {
+                _singleInstance = new Mutex(true, @"Local\AltTabTerminator.SingleInstance", out createdNew);
+            }
+            catch { createdNew = true; }
+
+            if (!createdNew)
+            {
+                MessageBox.Show(
+                    "同屏 Alt+Tab 切换器已经在运行。\n\n"
+                    + "请先在托盘图标上右键「退出」，再启动新版本。\n"
+                    + "两个实例同时运行会互相抢 Alt+Tab，也可能报「类已存在」。",
+                    "同屏 Alt+Tab 切换器", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             try { Application.SetHighDpiMode(HighDpiMode.PerMonitorV2); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -47,6 +70,32 @@ namespace AltTabTerminator
                         ex == null ? "" : ex.ToString()));
             }
             catch { }
+        }
+
+        /// <summary>
+        /// 释放单实例互斥体（「以管理员身份重启」前调用，否则新进程会被自己挡在门外）。
+        /// </summary>
+        internal static void ReleaseSingleInstance()
+        {
+            try
+            {
+                if (_singleInstance != null)
+                {
+                    _singleInstance.ReleaseMutex();
+                    _singleInstance.Dispose();
+                    _singleInstance = null;
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 收集本进程全部窗口（含 message-only）的窗口类名，用于排查 Win32 1410「类已存在」。
+        /// </summary>
+        internal static string ClassDiagnostics()
+        {
+            try { return Native.DumpOwnWindowClasses(); }
+            catch (Exception ex) { return "(窗口类诊断失败：" + ex.Message + ")"; }
         }
     }
 }

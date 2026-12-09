@@ -34,7 +34,9 @@ namespace AltTabTerminator
             _onDigit = onDigit;
 
             var cp = new CreateParams();
-            cp.ClassName = "STATIC";   // 复用系统既有类，不注册任何自定义窗口类
+            // 不指定 ClassName：交给 WinForms 用自己的窗口类命名规则注册。
+            // 原来手工传系统类名 "STATIC"，会与 WinForms 内部给控件（Label 等）
+            // 使用的系统类名撞车；同进程窗口类名必须唯一，重复注册即抛 Win32 1410「类已存在」。
             cp.Caption = "AltTabTerminatorMsgWnd";
             cp.Parent = Native.HWND_MESSAGE;
             cp.Style = 0;

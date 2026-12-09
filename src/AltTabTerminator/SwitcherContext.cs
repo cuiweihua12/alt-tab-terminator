@@ -120,6 +120,8 @@ namespace AltTabTerminator
                     UseShellExecute = true,
                     Verb = "runas"
                 };
+                // 先释放单实例互斥体，否则新起的进程会被自己挡在门外
+                Program.ReleaseSingleInstance();
                 System.Diagnostics.Process.Start(psi);
             }
             catch { return; }
@@ -129,7 +131,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v6\n\n" +
+                "同屏 Alt+Tab 切换器 v7\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
@@ -272,8 +274,8 @@ namespace AltTabTerminator
         {
             var exclude = new[]
             {
-                _panel != null ? _panel.Handle : IntPtr.Zero,
-                _msg != null ? _msg.Handle : IntPtr.Zero
+                SafeHandleOf(_panel),
+                SafeHandleOf(_msg)
             };
             if (all)
                 WindowEnumerator.CollectAll(list, exclude, _cfg.ShowAllVirtualDesktops);
@@ -338,9 +340,20 @@ namespace AltTabTerminator
 
             Rectangle work = all ? AllMonitorsAnchor() : Native.GetMonitorRect(mon, true);
             IntPtr scopeMon = all ? IntPtr.Zero : mon;
-            _panel.Configure(_cfg, all);
-            _panel.ShowList(_items, _sel, work, scopeMon, all);
-            _open = true;
+            try
+            {
+                _panel.Configure(_cfg, all);
+                _panel.ShowList(_items, _sel, work, scopeMon, all);
+                _open = true;
+            }
+            catch (Exception ex)
+            {
+                // 面板窗口类注册失败（Win32 1410「类已存在」）等异常不能吞掉，
+                // 否则表现为「按 Alt+Tab 毫无反应」，日志里也查不到原因。
+                _open = false;
+                Program.LogException("Panel", ex);
+                NotifyPanelFailure(ex);
+            }
         }
 
         private void MoveSelection(int dir)
@@ -348,7 +361,7 @@ namespace AltTabTerminator
             int n = _items.Count;
             if (n == 0 || _panel == null) return;
             _sel = ((_sel + dir) % n + n) % n;
-            _panel.SelectIndex(_sel);
+            TrySelect(_sel);
         }
 
         private void OnDigit(int n1based)
@@ -357,7 +370,7 @@ namespace AltTabTerminator
             int idx = n1based - 1;
             if (idx < 0 || idx >= _items.Count) return;
             _sel = idx;
-            _panel.SelectIndex(_sel);
+            TrySelect(_sel);
         }
 
         private void OnToggleScope()
@@ -421,6 +434,44 @@ namespace AltTabTerminator
         }
 
         // ==================== 激活（非阻塞重试，沿用 v2） ====================
+
+        /// <summary>安全取窗口句柄：句柄创建失败时返回 Zero，不让枚举整体失败。</summary>
+        private static IntPtr SafeHandleOf(Control c)
+        {
+            if (c == null) return IntPtr.Zero;
+            try { return c.Handle; }
+            catch (Exception ex) { Program.LogException("Handle", ex); return IntPtr.Zero; }
+        }
+
+        private static IntPtr SafeHandleOf(NativeWindow w)
+        {
+            if (w == null) return IntPtr.Zero;
+            try { return w.Handle; }
+            catch (Exception ex) { Program.LogException("Handle", ex); return IntPtr.Zero; }
+        }
+
+        /// <summary>安全切换选中项：面板不可用时静默忽略，不影响键盘接管。</summary>
+        private void TrySelect(int idx)
+        {
+            try { if (_panel != null) _panel.SelectIndex(idx); }
+            catch { }
+        }
+
+        private bool _panelFailNotified;
+
+        private void NotifyPanelFailure(Exception ex)
+        {
+            if (_panelFailNotified || _tray == null) return;
+            _panelFailNotified = true;
+            try
+            {
+                _tray.BalloonTipTitle = "切换面板无法显示";
+                _tray.BalloonTipText = "面板创建失败：" + ex.Message +
+                    "\n诊断（含本进程窗口类清单）已写入 " + Program.LogPath;
+                _tray.ShowBalloonTip(6000);
+            }
+            catch { }
+        }
 
         private void BeginActivate(IntPtr hwnd)
         {

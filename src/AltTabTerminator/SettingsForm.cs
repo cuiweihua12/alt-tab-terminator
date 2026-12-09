@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -31,8 +32,44 @@ namespace AltTabTerminator
                 catch { }
                 return;
             }
-            _open = new SettingsForm(settings, onApplied);
-            _open.Show();
+            SettingsForm form = null;
+            try
+            {
+                form = new SettingsForm(settings, onApplied);
+                // 先把窗口句柄显式建出来：一旦窗口类注册失败（Win32 1410「类已存在」），
+                // 异常在这里就被捕获，不会给用户留一个半成品白窗。
+                form.CreateControl();
+                _open = form;
+                form.Show();
+            }
+            catch (Exception ex)
+            {
+                try { if (form != null) form.Dispose(); } catch { }
+                _open = null;
+                ReportOpenFailure(ex);
+            }
+        }
+
+        /// <summary>打开失败时：写日志 + 弹出真实原因（含错误码与本进程窗口类清单）。</summary>
+        private static void ReportOpenFailure(Exception ex)
+        {
+            Program.LogException("Settings", ex);
+
+            int code = 0;
+            var w32 = ex as Win32Exception;
+            if (w32 != null) code = w32.NativeErrorCode;
+
+            string msg = "设置窗口打开失败：" + ex.Message
+                + (code != 0 ? "\n\n错误码：" + code : "")
+                + "\n\n诊断已写入日志：" + Program.LogPath
+                + "\n\n当前进程的窗口类：\n" + Program.ClassDiagnostics();
+
+            try
+            {
+                MessageBox.Show(msg, "同屏 Alt+Tab 切换器",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            catch { }
         }
 
         private readonly AppSettings _settings;

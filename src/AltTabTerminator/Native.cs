@@ -209,6 +209,12 @@ namespace AltTabTerminator
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentProcessId();
+
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
 
@@ -384,6 +390,44 @@ namespace AltTabTerminator
             var sb = new StringBuilder(256);
             GetClassName(hwnd, sb, sb.Capacity);
             return sb.ToString();
+        }
+
+        /// <summary>
+        /// 列出本进程全部顶层窗口与 message-only 窗口的窗口类名。
+        /// 用于排查 Win32 1410（ERROR_CLASS_ALREADY_EXISTS）：同一进程内窗口类名必须唯一，
+        /// 出现重名或异常类名即可定位到重复注册的来源。
+        /// </summary>
+        public static string DumpOwnWindowClasses()
+        {
+            uint me = GetCurrentProcessId();
+            var sb = new StringBuilder();
+            int count = 0;
+
+            Action<IntPtr> add = delegate(IntPtr h)
+            {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid != me) return;
+                count++;
+                sb.Append("  #").Append(count)
+                  .Append(" class=\"").Append(GetClassNameOf(h)).Append("\"")
+                  .Append(" hwnd=0x").Append(h.ToInt64().ToString("X"))
+                  .Append(" title=\"").Append(GetWindowTextOf(h)).Append("\"").Append("\n");
+            };
+
+            EnumWindows(delegate(IntPtr h, IntPtr l) { add(h); return true; }, IntPtr.Zero);
+
+            // message-only 窗口不在 EnumWindows 结果里，单独遍历 HWND_MESSAGE 的子窗口
+            IntPtr child = IntPtr.Zero;
+            while (true)
+            {
+                child = FindWindowEx(HWND_MESSAGE, child, null, null);
+                if (child == IntPtr.Zero) break;
+                add(child);
+            }
+
+            if (count == 0) return "(未枚举到本进程窗口)";
+            return "共 " + count + " 个窗口：\n" + sb;
         }
 
         public static Rectangle ToRectangle(RECT r)

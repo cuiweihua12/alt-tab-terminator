@@ -89,7 +89,7 @@ namespace AltTabTerminator
         private const int BaseGap = 14;
         private const int HeaderH = 40;          // 顶部标题栏高度
         private const int MinCardW = 140;
-        private const int BasePanelMaxW = 1680;
+        private const int BasePanelMaxW = 2000;
         private const int IconSize = 16;
         private const int RadiusPanel = 10;
         private const int RadiusCard = 8;
@@ -100,7 +100,7 @@ namespace AltTabTerminator
             switch (p)
             {
                 case CardSizePreset.Compact: return 208;
-                case CardSizePreset.Large: return 320;
+                case CardSizePreset.Large: return 392;
                 default: return 268;
             }
         }
@@ -108,6 +108,11 @@ namespace AltTabTerminator
         private Palette _pal = Palette.Dark();
         private AppSettings _cfg;
         private bool _allMonitors;
+        private bool _acrylic = true;
+
+        // 亚克力 tint：带 Alpha，浅色/深色各一档（约 59% 不透明：透而不穿）
+        private static readonly Color AcrylicTintLight = Color.FromArgb(150, 244, 245, 247);
+        private static readonly Color AcrylicTintDark = Color.FromArgb(150, 32, 32, 34);
 
         private List<WindowInfo> _items = new List<WindowInfo>();
         private int _sel;
@@ -184,9 +189,68 @@ namespace AltTabTerminator
             {
                 var cp = base.CreateParams;
                 cp.ExStyle |= Native.WS_EX_NOACTIVATE;
-                cp.ExStyle |= Native.WS_EX_TOOLWINDOW;
+                cp.ExStyle |= Native.WS_EX_TOOLWINDOW;   // 注意：绝不加 WS_EX_LAYERED，否则实时缩略图消失
                 return cp;
             }
+        }
+
+        private Color GlassTint()
+        {
+            return (_cfg != null && _cfg.ResolveDark()) ? AcrylicTintDark : AcrylicTintLight;
+        }
+
+        /// <summary>
+        /// 在实色底与亚克力底之间切换。亚克力要求：关闭双缓冲、拦截 WM_ERASEBKGND、
+        /// OnPaint 不铺不透明底；窗口保持非分层，DWM 实时缩略图才正常。
+        /// </summary>
+        private void ApplyBackdropMode()
+        {
+            bool glass = _acrylic;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, !glass);
+            try { UpdateStyles(); } catch { }
+
+            if (!IsHandleCreated) return;
+
+            if (glass)
+            {
+                if (Native.EnableAcrylic(Handle, GlassTint()))
+                {
+                    Native.TrySetSystemRoundCorner(Handle);
+                }
+                else
+                {
+                    // 系统不支持亚克力：回退实色底，保证面板仍可读
+                    _acrylic = false;
+                    SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+                    try { UpdateStyles(); } catch { }
+                    Native.DisableAcrylic(Handle);
+                }
+            }
+            else
+            {
+                Native.DisableAcrylic(Handle);
+            }
+        }
+
+        /// <summary>亚克力模式整窗重绘并清玻璃层脏区，杜绝滚动/选中残影。</summary>
+        private void RefreshGlass()
+        {
+            if (IsHandleCreated && _acrylic)
+                Native.RedrawWindow(Handle, IntPtr.Zero, IntPtr.Zero,
+                    Native.RDW_INVALIDATE | Native.RDW_ERASE | Native.RDW_UPDATENOW);
+            else
+                Invalidate();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            // 亚克力模式不让系统用 BackColor 抹底（一抹就变成不透明，毛玻璃失效）
+            if (_acrylic && m.Msg == Native.WM_ERASEBKGND)
+            {
+                m.Result = (IntPtr)1;
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         // ==================== 对外接口 ====================
@@ -197,6 +261,8 @@ namespace AltTabTerminator
             _allMonitors = allMonitors;
             _pal = (cfg != null && cfg.ResolveDark()) ? Palette.Dark() : Palette.Light();
             BackColor = _pal.PanelBack;
+            _acrylic = cfg == null || cfg.UseAcrylic;
+            ApplyBackdropMode();
         }
 
         /// <summary>
@@ -215,6 +281,9 @@ namespace AltTabTerminator
 
             IntPtr h = Handle;
 
+            // 句柄此时已建出：按当前设置应用 / 关闭亚克力（Configure 时句柄可能还没创建）
+            ApplyBackdropMode();
+
             ComputeLayout(anchorWork, _items.Count);
             PruneCaches();
 
@@ -230,11 +299,19 @@ namespace AltTabTerminator
             _hoverArmed = false;
             _anchorMouse = Cursor.Position;
 
-            Invalidate();
+            RefreshGlass();
             if (!Visible) Show();
 
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+
+            if (_acrylic)
+            {
+                // 部分系统要求窗口可见后亚克力 tint 才稳定，这里补一次
+                Native.EnableAcrylic(Handle, GlassTint());
+                Native.TrySetSystemRoundCorner(Handle);
+            }
+            RefreshGlass();
         }
 
         private static float GetScaleAtPoint(Point p)
@@ -249,7 +326,7 @@ namespace AltTabTerminator
         {
             _sel = idx;
             EnsureVisible(idx);
-            Invalidate();
+            RefreshGlass();
         }
 
         public void HidePanel()
@@ -366,6 +443,15 @@ namespace AltTabTerminator
 
         private void ApplyRoundRegion()
         {
+            if (_acrylic)
+            {
+                // 亚克力：圆角交给 DWM（Win11），不用 GDI 区域裁掉玻璃边
+                var old = Region;
+                Region = null;
+                if (old != null) old.Dispose();
+                Native.TrySetSystemRoundCorner(Handle);
+                return;
+            }
             try
             {
                 using (var path = RoundedRect(new Rectangle(0, 0, Width, Height), S(RadiusPanel)))
@@ -492,8 +578,13 @@ namespace AltTabTerminator
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-            using (var b = new SolidBrush(_pal.PanelBack))
-                g.FillRectangle(b, ClientRectangle);
+            // 亚克力模式不铺不透明底色，毛玻璃才能从边距/标题栏/卡片缝隙透出来；
+            // 卡片本体仍画不透明白底，托住 DWM 实时缩略图。
+            if (!_acrylic)
+            {
+                using (var b = new SolidBrush(_pal.PanelBack))
+                    g.FillRectangle(b, ClientRectangle);
+            }
 
             DrawHeader(g);
 
@@ -677,7 +768,7 @@ namespace AltTabTerminator
                 _hoverArmed = true;
             }
             int i = HitTest(e.Location);
-            if (i >= 0 && i != _sel) { _sel = i; Invalidate(); }
+            if (i >= 0 && i != _sel) { _sel = i; RefreshGlass(); }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -700,7 +791,7 @@ namespace AltTabTerminator
                     Native.DwmUpdateThumbnailProperties(thumb, ref props);
                 }
             }
-            Invalidate();
+            RefreshGlass();
         }
 
         protected override void OnMouseClick(MouseEventArgs e)

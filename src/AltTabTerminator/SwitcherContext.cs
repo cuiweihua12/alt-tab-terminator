@@ -131,7 +131,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v7\n\n" +
+                "同屏 Alt+Tab 切换器 v8\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
@@ -256,20 +256,6 @@ namespace AltTabTerminator
                 Native.MONITOR_DEFAULTTONEAREST);
         }
 
-        /// <summary>全部屏时的定位基准：返回包含光标屏工作区；调用方据此居中面板。</summary>
-        private static Rectangle AllMonitorsAnchor()
-        {
-            // 以虚拟屏整体工作区定位：用 SM_CXVIRTUALSCREEN 等即可，这里取系统信息
-            int vx = Native.GetSystemMetrics(Native.SM_XVIRTUALSCREEN);
-            int vy = Native.GetSystemMetrics(Native.SM_YVIRTUALSCREEN);
-            int vw = Native.GetSystemMetrics(Native.SM_CXVIRTUALSCREEN);
-            int vh = Native.GetSystemMetrics(Native.SM_CYVIRTUALSCREEN);
-            if (vw <= 0 || vh <= 0)
-                return Native.GetMonitorRect(CursorMonitor(), true);
-            // 去掉任务栏高度（粗略：用主屏工作区高度不跨屏），居中用整体虚拟屏即可
-            return new Rectangle(vx, vy, vw, vh);
-        }
-
         private void CollectScope(bool all, IntPtr mon, List<WindowInfo> list)
         {
             var exclude = new[]
@@ -338,8 +324,10 @@ namespace AltTabTerminator
             else
                 _sel = idx >= 0 ? (idx + 1) % _items.Count : 0;
 
-            Rectangle work = all ? AllMonitorsAnchor() : Native.GetMonitorRect(mon, true);
-            IntPtr scopeMon = all ? IntPtr.Zero : mon;
+            // 无论是否“全部屏”，面板都只在鼠标所在屏居中显示；“全部屏”只扩大窗口集合，
+            // 定位基准与 DPI 缩放一律取鼠标所在屏，避免面板压在屏幕接缝被劈成两半。
+            Rectangle work = Native.GetMonitorRect(mon, true);
+            IntPtr scopeMon = mon;
             try
             {
                 _panel.Configure(_cfg, all);

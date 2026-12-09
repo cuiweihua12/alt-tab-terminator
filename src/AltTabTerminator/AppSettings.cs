@@ -36,6 +36,7 @@ namespace AltTabTerminator
         public bool RunAtStartup = false;             // 开机自启
         public bool ShowNumberBadges = true;          // 卡片序号角标（Alt+数字直选）
         public bool ShowAppSubtitle = true;           // 卡片底部显示应用名副标题
+        public bool UseAcrylic = true;                // 面板背景毛玻璃（亚克力）
 
         private static string ConfigDir
         {
@@ -75,6 +76,7 @@ namespace AltTabTerminator
                 s.RunAtStartup = GetBool(map, "RunAtStartup", false);
                 s.ShowNumberBadges = GetBool(map, "ShowNumberBadges", true);
                 s.ShowAppSubtitle = GetBool(map, "ShowAppSubtitle", true);
+                s.UseAcrylic = GetBool(map, "UseAcrylic", true);
             }
             catch
             {
@@ -97,7 +99,8 @@ namespace AltTabTerminator
                     "Theme=" + (int)Theme,
                     "RunAtStartup=" + (RunAtStartup ? "1" : "0"),
                     "ShowNumberBadges=" + (ShowNumberBadges ? "1" : "0"),
-                    "ShowAppSubtitle=" + (ShowAppSubtitle ? "1" : "0")
+                    "ShowAppSubtitle=" + (ShowAppSubtitle ? "1" : "0"),
+                    "UseAcrylic=" + (UseAcrylic ? "1" : "0")
                 };
                 File.WriteAllLines(ConfigPath, lines);
             }

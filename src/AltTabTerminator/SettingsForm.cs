@@ -82,6 +82,7 @@ namespace AltTabTerminator
         private readonly CheckBox _startup;
         private readonly CheckBox _badges;
         private readonly CheckBox _subtitle;
+        private readonly CheckBox _acrylic;
 
         private SettingsForm(AppSettings settings, Action onApplied)
         {
@@ -94,7 +95,7 @@ namespace AltTabTerminator
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 430);
+            ClientSize = new Size(440, 462);
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -105,9 +106,9 @@ namespace AltTabTerminator
             var grpLook = new GroupBox
             {
                 Text = "外观",
-                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 132)
+                Bounds = new Rectangle(pad, top, ClientSize.Width - pad * 2, 164)
             };
-            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle);
+            BuildLookGroup(grpLook, out _cardSize, out _theme, out _badges, out _subtitle, out _acrylic);
             Controls.Add(grpLook);
 
             // ---- 切换范围分组 ----
@@ -157,7 +158,7 @@ namespace AltTabTerminator
         }
 
         private void BuildLookGroup(GroupBox g, out ComboBox cardSize, out ComboBox theme,
-            out CheckBox badges, out CheckBox subtitle)
+            out CheckBox badges, out CheckBox subtitle, out CheckBox acrylic)
         {
             var lblSize = new Label { Text = "卡片大小：", Left = 14, Top = 28, AutoSize = true };
             cardSize = new ComboBox
@@ -192,6 +193,12 @@ namespace AltTabTerminator
                 Left = 220, Top = 60, Width = g.Width - 234,
                 Checked = _settings.ShowAppSubtitle
             };
+            acrylic = new CheckBox
+            {
+                Text = "面板背景使用毛玻璃（亚克力；缩略图异常时可关闭）",
+                Left = 14, Top = 122, Width = g.Width - 28,
+                Checked = _settings.UseAcrylic
+            };
 
             g.Controls.Add(lblSize);
             g.Controls.Add(cardSize);
@@ -199,6 +206,7 @@ namespace AltTabTerminator
             g.Controls.Add(theme);
             g.Controls.Add(badges);
             g.Controls.Add(subtitle);
+            g.Controls.Add(acrylic);
         }
 
         private void BuildScopeGroup(GroupBox g, out CheckBox allVd, out CheckBox scopeAll)
@@ -240,6 +248,7 @@ namespace AltTabTerminator
                 _settings.RunAtStartup = _startup.Checked;
                 _settings.ShowNumberBadges = _badges.Checked;
                 _settings.ShowAppSubtitle = _subtitle.Checked;
+                _settings.UseAcrylic = _acrylic.Checked;
 
                 _settings.Save();
                 AppSettings.SetStartup(_startup.Checked);

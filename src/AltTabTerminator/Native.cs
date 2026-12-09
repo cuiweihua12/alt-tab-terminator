@@ -16,6 +16,7 @@ namespace AltTabTerminator
         public const int WM_SYSKEYDOWN = 0x0104;
         public const int WM_SYSKEYUP = 0x0105;
         public const int WM_CANCELMODE = 0x001F;
+        public const int WM_ERASEBKGND = 0x0014;
 
         public const int VK_TAB = 0x09;
         public const int VK_SHIFT = 0x10;
@@ -51,6 +52,9 @@ namespace AltTabTerminator
 
         public const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
         public const int DWMWA_CLOAKED = 14;
+        public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWCP_DEFAULT = 0;
+        public const int DWMWCP_ROUND = 2;
 
         public const int WM_GETICON = 0x007F;
         public const int ICON_SMALL = 0;
@@ -223,6 +227,14 @@ namespace AltTabTerminator
             int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
+        public static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        public const uint RDW_INVALIDATE = 0x0001;
+        public const uint RDW_ERASE = 0x0004;
+        public const uint RDW_UPDATENOW = 0x0100;
+        public const uint RDW_ALLCHILDREN = 0x0080;
+
+        [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
@@ -296,6 +308,138 @@ namespace AltTabTerminator
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmUpdateThumbnailProperties(IntPtr thumb, ref DWM_THUMBNAIL_PROPERTIES props);
+
+        // ==================== 亚克力毛玻璃（非分层窗口合成） ====================
+        // 历史教训：用 WS_EX_LAYERED + UpdateLayeredWindow 做透明会让 DwmRegisterThumbnail
+        // 注册的实时缩略图无法显示。这里改用 SetWindowCompositionAttribute 的桌面亚克力，
+        // 窗口保持普通（非分层）窗口，实时缩略图照常工作，毛玻璃只从未绘制不透明底色的区域透出。
+
+        private const int WCA_ACCENT_POLICY = 19;
+        private const int ACCENT_DISABLED = 0;
+        private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int Left;
+            public int Right;
+            public int Top;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AccentPolicy
+        {
+            public int AccentState;
+            public int AccentFlags;
+            public int GradientColor;   // 0xAABBGGRR
+            public int AnimationId;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowCompositionAttributeData
+        {
+            public int Attribute;
+            public IntPtr Data;
+            public int SizeOfData;
+        }
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
+
+        [DllImport("user32.dll")]
+        private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref WindowCompositionAttributeData data);
+
+        /// <summary>
+        /// 在非分层窗口上启用桌面亚克力。tint 为带 Alpha 的 ARGB 颜色（Alpha 越小越透）。
+        /// 需先把玻璃边框扩 1px 进客户区，亚克力才覆盖整窗；不添加 WS_EX_LAYERED。
+        /// 不支持的系统返回 false，调用方回退实色底。
+        /// </summary>
+        public static bool EnableAcrylic(IntPtr hwnd, Color tint)
+        {
+            try
+            {
+                var m = new MARGINS { Left = 1, Right = 1, Top = 1, Bottom = 1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref m);
+
+                int abgr = unchecked((int)(
+                    ((uint)tint.A << 24) | ((uint)tint.B << 16) | ((uint)tint.G << 8) | tint.R));
+
+                var accent = new AccentPolicy
+                {
+                    AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    AccentFlags = 0,
+                    GradientColor = abgr,
+                    AnimationId = 0
+                };
+
+                int bytes = Marshal.SizeOf(typeof(AccentPolicy));
+                IntPtr ptr = Marshal.AllocHGlobal(bytes);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    var data = new WindowCompositionAttributeData
+                    {
+                        Attribute = WCA_ACCENT_POLICY,
+                        Data = ptr,
+                        SizeOfData = bytes
+                    };
+                    return SetWindowCompositionAttribute(hwnd, ref data) != 0;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>关闭亚克力并恢复零玻璃边框（回退实色底时调用）。</summary>
+        public static void DisableAcrylic(IntPtr hwnd)
+        {
+            try
+            {
+                var m = new MARGINS { Left = 0, Right = 0, Top = 0, Bottom = 0 };
+                DwmExtendFrameIntoClientArea(hwnd, ref m);
+
+                var accent = new AccentPolicy { AccentState = ACCENT_DISABLED };
+                int bytes = Marshal.SizeOf(typeof(AccentPolicy));
+                IntPtr ptr = Marshal.AllocHGlobal(bytes);
+                try
+                {
+                    Marshal.StructureToPtr(accent, ptr, false);
+                    var data = new WindowCompositionAttributeData
+                    {
+                        Attribute = WCA_ACCENT_POLICY,
+                        Data = ptr,
+                        SizeOfData = bytes
+                    };
+                    SetWindowCompositionAttribute(hwnd, ref data);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>Win11：交给系统绘制顶层窗口圆角；老版本返回失败，调用方忽略即可。</summary>
+        public static bool TrySetSystemRoundCorner(IntPtr hwnd)
+        {
+            try
+            {
+                int v = DWMWCP_ROUND;
+                return DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref v, sizeof(int)) == 0;
+            }
+            catch { return false; }
+        }
 
         // ==================== 虚拟桌面（COM） ====================
 

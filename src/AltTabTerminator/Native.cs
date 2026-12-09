@@ -27,6 +27,7 @@ namespace AltTabTerminator
         public const int VK_1 = 0x31;
         public const int VK_9 = 0x39;
         public const int VK_OEM_3 = 0xC0;   // ` ~ 键（Tab 上方）
+        public const int VK_V = 0x56;       // V 键（临时切换虚拟桌面范围）
 
         // ---- 窗口样式 / 常量 ----
         public const int SW_RESTORE = 9;
@@ -316,6 +317,7 @@ namespace AltTabTerminator
 
         private const int WCA_ACCENT_POLICY = 19;
         private const int ACCENT_DISABLED = 0;
+        private const int ACCENT_ENABLE_BLURBEHIND = 3;      // 纯高斯模糊（不吃 tint，最透）
         private const int ACCENT_ENABLE_ACRYLICBLURBEHIND = 4;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -368,11 +370,14 @@ namespace AltTabTerminator
                 int abgr = unchecked((int)(
                     ((uint)tint.A << 24) | ((uint)tint.B << 16) | ((uint)tint.G << 8) | tint.R));
 
+                // 很透时（tint Alpha 很低）：Win11 会把 ACRYLIC 的 tint Alpha 抬到一个下限，
+                // 表现为“拉到最透仍不够透”。此时改用纯模糊 BLURBEHIND，不吃 tint，能真正透出桌面。
+                bool ultraClear = tint.A < 24;
                 var accent = new AccentPolicy
                 {
-                    AccentState = ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                    AccentState = ultraClear ? ACCENT_ENABLE_BLURBEHIND : ACCENT_ENABLE_ACRYLICBLURBEHIND,
                     AccentFlags = 0,
-                    GradientColor = abgr,
+                    GradientColor = ultraClear ? 0 : abgr,
                     AnimationId = 0
                 };
 

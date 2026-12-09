@@ -32,10 +32,15 @@ namespace AltTabTerminator
         // 初值取设置默认；打开时按 Alt+` 可临时翻转。
         private bool _scopeAll;
 
+        // 本次会话的虚拟桌面范围：false=只看当前虚拟桌面，true=包含其他虚拟桌面。
+        // 初值取设置默认；打开时按 Alt+V 可临时翻转。
+        private bool _scopeAllVd;
+
         // Alt 按下时预热快照
         private List<WindowInfo> _warm;
         private IntPtr _warmMon;
         private bool _warmAll;
+        private bool _warmAllVd;
         private int _warmTick;
 
         private const int WarmValidMs = 2500;
@@ -50,10 +55,11 @@ namespace AltTabTerminator
             _inst = this;
             try { _cfg = AppSettings.Load(); } catch { _cfg = new AppSettings(); }
             _scopeAll = _cfg.ScopeAllMonitors;
+            _scopeAllVd = _cfg.ShowAllVirtualDesktops;
 
             BuildTray();
 
-            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnDigit);
+            _msg = new MsgWindow(OnTab, OnAltUp, OnEscape, OnPrewarm, OnToggleScope, OnToggleScopeVd, OnDigit);
             _panel = new ThumbnailPanel();
             _panel.RowActivated += OnRowActivated;
             _panel.Configure(_cfg, _scopeAll);
@@ -107,6 +113,7 @@ namespace AltTabTerminator
         private void OnSettingsApplied()
         {
             _scopeAll = _cfg.ScopeAllMonitors;
+            _scopeAllVd = _cfg.ShowAllVirtualDesktops;
             try { _panel.Configure(_cfg, _scopeAll); } catch { }
         }
 
@@ -138,6 +145,7 @@ namespace AltTabTerminator
                 "· 鼠标移动到卡片：选中；点击：直接切换\n" +
                 "· 按住 Alt 按数字 1~9：直选对应窗口\n" +
                 "· 按住 Alt 按 `（Tab 上方）：当前屏 / 全部屏\n" +
+                "· 按住 Alt 按 V：是否包含其他虚拟桌面的窗口\n" +
                 "· 滚轮：窗口较多时滚动\n" +
                 "· Esc：取消；松开 Alt：切到选中窗口\n\n" +
                 "更多选项见托盘菜单「设置」。",
@@ -221,6 +229,13 @@ namespace AltTabTerminator
                             return new IntPtr(1);
                         }
 
+                        // Alt+V：临时切换“是否包含其他虚拟桌面的窗口”（面板打开时）
+                        if (isDown && _inst._open && vk == Native.VK_V && Native.IsDown(Native.VK_MENU))
+                        {
+                            _inst._msg.Post(MsgWindow.WM_APP_VD, 0, 0);
+                            return new IntPtr(1);
+                        }
+
                         // Alt+1..9：直选（面板打开时）
                         if (isDown && _inst._open && Native.IsDown(Native.VK_MENU)
                             && vk >= Native.VK_1 && vk <= Native.VK_9)
@@ -264,9 +279,9 @@ namespace AltTabTerminator
                 SafeHandleOf(_msg)
             };
             if (all)
-                WindowEnumerator.CollectAll(list, exclude, _cfg.ShowAllVirtualDesktops);
+                WindowEnumerator.CollectAll(list, exclude, _scopeAllVd);
             else
-                WindowEnumerator.Collect(mon, list, exclude, _cfg.ShowAllVirtualDesktops);
+                WindowEnumerator.Collect(mon, list, exclude, _scopeAllVd);
         }
 
         // ==================== 面板逻辑 ====================
@@ -276,13 +291,14 @@ namespace AltTabTerminator
             if (_open) return;
             try
             {
-                bool all = _cfg.ScopeAllMonitors;
+                bool all = _scopeAll;
                 IntPtr mon = CursorMonitor();
                 var list = new List<WindowInfo>();
                 CollectScope(all, mon, list);
                 _warm = list;
                 _warmMon = mon;
                 _warmAll = all;
+                _warmAllVd = _scopeAllVd;
                 _warmTick = Environment.TickCount;
             }
             catch { }
@@ -299,7 +315,7 @@ namespace AltTabTerminator
             bool all = _scopeAll;
             IntPtr mon = CursorMonitor();
 
-            bool useWarm = _warm != null && _warmAll == all
+            bool useWarm = _warm != null && _warmAll == all && _warmAllVd == _scopeAllVd
                 && (all || _warmMon == mon)
                 && Environment.TickCount - _warmTick < WarmValidMs;
 
@@ -376,6 +392,21 @@ namespace AltTabTerminator
             OpenPanel(0);
         }
 
+        private void OnToggleScopeVd()
+        {
+            if (!_open) return;
+            // 临时翻转“是否包含其他虚拟桌面窗口”并立刻重建面板
+            _scopeAllVd = !_scopeAllVd;
+            try
+            {
+                _panel.HidePanel();
+            }
+            catch { }
+            _open = false;
+            _items.Clear();
+            OpenPanel(0);
+        }
+
         private void OnAltUp()
         {
             if (!_open) return;
@@ -397,6 +428,7 @@ namespace AltTabTerminator
 
             // 作用域回到设置默认（临时翻转不持久化）
             _scopeAll = _cfg.ScopeAllMonitors;
+            _scopeAllVd = _cfg.ShowAllVirtualDesktops;
             _warm = null;
             _items.Clear();
         }
@@ -407,6 +439,7 @@ namespace AltTabTerminator
             _open = false;
             if (_panel != null) _panel.HidePanel();
             _scopeAll = _cfg.ScopeAllMonitors;
+            _scopeAllVd = _cfg.ShowAllVirtualDesktops;
             _warm = null;
             _items.Clear();
         }

@@ -15,22 +15,25 @@ namespace AltTabTerminator
         public const int WM_APP_PREWARM = 0x8004;
         public const int WM_APP_SCOPE = 0x8005;   // Alt+`：切换 当前屏/全部屏
         public const int WM_APP_DIGIT = 0x8006;   // Alt+1..9：直选，wParam 为 1..9
+        public const int WM_APP_VD = 0x8007;      // Alt+V：切换 是否包含其他虚拟桌面
 
         private readonly Action<int> _onTab;
         private readonly Action _onAltUp;
         private readonly Action _onEsc;
         private readonly Action _onPrewarm;
         private readonly Action _onScope;
+        private readonly Action _onVd;
         private readonly Action<int> _onDigit;
 
         public MsgWindow(Action<int> onTab, Action onAltUp, Action onEsc, Action onPrewarm,
-            Action onScope, Action<int> onDigit)
+            Action onScope, Action onVd, Action<int> onDigit)
         {
             _onTab = onTab;
             _onAltUp = onAltUp;
             _onEsc = onEsc;
             _onPrewarm = onPrewarm;
             _onScope = onScope;
+            _onVd = onVd;
             _onDigit = onDigit;
 
             var cp = new CreateParams();
@@ -65,6 +68,9 @@ namespace AltTabTerminator
                     break;
                 case WM_APP_DIGIT:
                     if (_onDigit != null) _onDigit(m.WParam.ToInt32());
+                    break;
+                case WM_APP_VD:
+                    if (_onVd != null) _onVd();
                     break;
             }
             base.WndProc(ref m);

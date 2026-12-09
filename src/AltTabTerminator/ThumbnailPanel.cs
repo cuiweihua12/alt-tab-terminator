@@ -196,7 +196,7 @@ namespace AltTabTerminator
         private Color GlassTint()
         {
             Color baseColor = (_cfg != null && _cfg.ResolveDark()) ? AcrylicBaseDark : AcrylicBaseLight;
-            int percent = _cfg != null ? _cfg.GlassOpacityPercent : 40;
+            int percent = _cfg != null ? _cfg.GlassOpacityPercent : 30;
             if (percent < 0) percent = 0;
             if (percent > 90) percent = 90;
             int alpha = (int)Math.Round(percent * 255.0 / 100.0);
@@ -326,11 +326,33 @@ namespace AltTabTerminator
             return s <= 0.01f ? 1f : s;
         }
 
+        /// <summary>只失效单张卡片区域（含发光外扩），用于选中变化时局部重绘，避免整窗闪屏。</summary>
+        private void InvalidateCard(int i)
+        {
+            if (i < 0 || i >= _items.Count) return;
+            var r = CardRect(i);
+            if (r.IsEmpty) return;
+            int g = S(8);
+            Invalidate(Rectangle.FromLTRB(r.Left - g, r.Top - g, r.Right + g, r.Bottom + g));
+        }
+
         public void SelectIndex(int idx)
         {
+            int old = _sel;
             _sel = idx;
-            if (EnsureVisible(idx)) UpdateThumbnails();
-            RefreshGlass();
+            if (EnsureVisible(idx))
+            {
+                // 滚动位置改变：所有卡片都要挪位，整体重绘并重定位缩略图
+                UpdateThumbnails();
+                RefreshGlass();
+            }
+            else
+            {
+                // 仅选中变化：只失效新旧两张卡片，避免整窗重绘造成的闪屏
+                InvalidateCard(old);
+                InvalidateCard(idx);
+                Update();
+            }
         }
 
         public void HidePanel()
@@ -784,7 +806,14 @@ namespace AltTabTerminator
                 _hoverArmed = true;
             }
             int i = HitTest(e.Location);
-            if (i >= 0 && i != _sel) { _sel = i; RefreshGlass(); }
+            if (i >= 0 && i != _sel)
+            {
+                int old = _sel;
+                _sel = i;
+                InvalidateCard(old);
+                InvalidateCard(i);
+                Update();
+            }
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)

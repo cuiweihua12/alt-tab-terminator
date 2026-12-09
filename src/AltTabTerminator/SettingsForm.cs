@@ -97,7 +97,7 @@ namespace AltTabTerminator
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(440, 500);
+            ClientSize = new Size(440, 530);
             Font = new Font("Microsoft YaHei UI", 9f);
             AutoScaleMode = AutoScaleMode.Dpi;
 
@@ -118,7 +118,7 @@ namespace AltTabTerminator
             var grpScope = new GroupBox
             {
                 Text = "切换范围",
-                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 142)
+                Bounds = new Rectangle(pad, grpLook.Bottom + gap, ClientSize.Width - pad * 2, 168)
             };
             BuildScopeGroup(grpScope, out _allVd, out _scopeAll);
             Controls.Add(grpScope);
@@ -160,6 +160,33 @@ namespace AltTabTerminator
             FormClosed += (s, e) => { _open = null; };
         }
 
+        /// <summary>
+        /// 修正 DropDownList 下拉列表底部多出空白行：高 DPI 下原生下拉会按整行取整，
+        /// 与项数不整除时底部露出 1~2 个空行。关闭 IntegralHeight 并把下拉高度精确设为
+        /// 「项数 × 项高 + 边框」，列表高度与项数严丝合缝，不再多出空白选项框。
+        /// </summary>
+        private static void FixDropDown(ComboBox cb)
+        {
+            try
+            {
+                cb.IntegralHeight = false;
+                Action apply = () =>
+                {
+                    try
+                    {
+                        int n = Math.Max(1, cb.Items.Count);
+                        int rows = Math.Min(n, 12);
+                        cb.DropDownHeight = cb.ItemHeight * rows + 2;
+                    }
+                    catch { }
+                };
+                cb.HandleCreated += (s, e) => apply();
+                cb.FontChanged += (s, e) => apply();
+                apply();
+            }
+            catch { }
+        }
+
         private void BuildLookGroup(GroupBox g, out ComboBox cardSize, out ComboBox theme,
             out CheckBox badges, out CheckBox subtitle, out CheckBox acrylic,
             out TrackBar glassOpacity, out Label glassValue)
@@ -174,6 +201,7 @@ namespace AltTabTerminator
             // 固定三项，安全夹取到 [0,2]
             int cs = (int)_settings.CardSize;
             cardSize.SelectedIndex = Math.Max(0, Math.Min(2, cs));
+            FixDropDown(cardSize);
 
             var lblTheme = new Label { Text = "配色主题：", Left = 14, Top = 60, AutoSize = true };
             theme = new ComboBox
@@ -184,6 +212,7 @@ namespace AltTabTerminator
             theme.Items.AddRange(new object[] { "跟随系统", "深色", "浅色" });
             int th = (int)_settings.Theme;
             theme.SelectedIndex = Math.Max(0, Math.Min(2, th));
+            FixDropDown(theme);
 
             badges = new CheckBox
             {
@@ -259,7 +288,8 @@ namespace AltTabTerminator
             // 长提示两行显示：AutoSize+WordBreak 让 Label 按宽度自动折行并撑足高度
             var hint = new Label
             {
-                Text = "提示：面板打开时按住 Alt 再按 `（Tab 上方）可临时在“当前屏 / 全部屏”之间切换。",
+                Text = "提示：面板打开时，按住 Alt 再按 `（Tab 上方）可临时切换“当前屏 / 全部屏”；"
+                     + "按住 Alt 再按 V 可临时切换是否包含其他虚拟桌面的窗口。",
                 Left = 14, Top = 88, Width = g.Width - 28,
                 ForeColor = Color.Gray,
                 AutoSize = true,

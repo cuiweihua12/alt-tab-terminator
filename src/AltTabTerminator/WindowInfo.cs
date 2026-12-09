@@ -89,22 +89,34 @@ namespace AltTabTerminator
         {
             try
             {
-                int w, h;
-                var wp = new Native.WINDOWPLACEMENT();
-                wp.length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
-                if (Native.GetWindowPlacement(hwnd, ref wp))
+                // 抓取口径必须与面板显示口径（it.Rect = DWM 扩展边框）一致：否则同一窗口的
+                // 位图宽高比与卡片缩略区对不上，DrawImage 会非等比拉伸，表现为“图被放大/只
+                // 看到一部分”。优先用扩展边框，依次回退“还原位置矩形”“窗口矩形”。
+                int w = 0, h = 0;
+                var frame = Native.GetExtendedFrame(hwnd);
+                if (frame.Width > 0 && frame.Height > 0)
                 {
-                    var nr = wp.rcNormalPosition;
-                    w = nr.Right - nr.Left;
-                    h = nr.Bottom - nr.Top;
+                    w = frame.Width;
+                    h = frame.Height;
                 }
                 else
                 {
-                    Native.RECT r;
-                    if (!Native.GetWindowRect(hwnd, out r))
-                        return null;
-                    w = r.Right - r.Left;
-                    h = r.Bottom - r.Top;
+                    var wp = new Native.WINDOWPLACEMENT();
+                    wp.length = System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.WINDOWPLACEMENT));
+                    if (Native.GetWindowPlacement(hwnd, ref wp))
+                    {
+                        var nr = wp.rcNormalPosition;
+                        w = nr.Right - nr.Left;
+                        h = nr.Bottom - nr.Top;
+                    }
+                    else
+                    {
+                        Native.RECT r;
+                        if (!Native.GetWindowRect(hwnd, out r))
+                            return null;
+                        w = r.Right - r.Left;
+                        h = r.Bottom - r.Top;
+                    }
                 }
 
                 if (w <= 0 || h <= 0)
@@ -147,22 +159,28 @@ namespace AltTabTerminator
             }
         }
 
+        // 判断一张快照是否“没有有效内容”。最小化窗口的 PrintWindow 往往只留下一条标题栏
+        // 残影、其余全黑；只要有一个非黑点就判为有效（旧逻辑）会把这条残影当成缩略图显示成
+        // “一块黑”。改为统计非黑像素占比，占比过低即视为无内容。
         private static bool IsBlank(Bitmap bmp)
         {
             try
             {
-                int stepX = Math.Max(1, bmp.Width / 16);
-                int stepY = Math.Max(1, bmp.Height / 16);
+                const int grid = 32;
+                int stepX = Math.Max(1, bmp.Width / grid);
+                int stepY = Math.Max(1, bmp.Height / grid);
+                int total = 0, lit = 0;
                 for (int y = 0; y < bmp.Height; y += stepY)
                 {
                     for (int x = 0; x < bmp.Width; x += stepX)
                     {
+                        total++;
                         Color c = bmp.GetPixel(x, y);
-                        if (c.R > 8 || c.G > 8 || c.B > 8)
-                            return false;
+                        if (c.R > 16 || c.G > 16 || c.B > 16) lit++;
                     }
                 }
-                return true;
+                if (total == 0) return true;
+                return lit * 100 < total * 3;   // 非黑像素不足 3% 判为无内容
             }
             catch
             {

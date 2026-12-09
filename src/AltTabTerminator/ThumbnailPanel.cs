@@ -261,10 +261,11 @@ namespace AltTabTerminator
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 
-            // 后台预抓静态快照：只有最小化 / 其他虚拟桌面窗口才需要静态图顶替
-            //（普通窗口走 DWM 实时画面，抓了也用不上、纯占内存）。限流并发，弹出不卡。
+            // 后台预抓静态快照：只有“位于其他虚拟桌面”的窗口才需要静态图顶替——普通窗口走
+            // DWM 实时画面、最小化窗口系统不提供可用画面（改用图标占位），两者抓了都用不上。
+            // 限流并发，弹出不卡；面板隐藏即释放，不长期占内存。
             for (int i = 0; i < _items.Count; i++)
-                if (_items[i].IsMinimized || _items[i].IsOtherDesktop) QueuePrefetch(_items[i].Hwnd);
+                if (_items[i].IsOtherDesktop && !_items[i].IsMinimized) QueuePrefetch(_items[i].Hwnd);
         }
 
         private static float GetScaleAtPoint(Point p)
@@ -592,8 +593,9 @@ namespace AltTabTerminator
                         try { Native.DwmUnregisterThumbnail(oldThumb); } catch { }
                         _thumbs.Remove(it.Hwnd);
                     }
-                    // 不再在 UI 线程同步 PrintWindow（那会拖慢弹出）：交给后台预抓，抓到再局部失效。
-                    QueuePrefetch(it.Hwnd);
+                    // 最小化窗口系统不提供可用画面（抓了也只有标题栏残影），直接走图标占位、不再白抓；
+                    // 只有位于其他虚拟桌面的窗口才值得后台抓静态快照。抓取在后台，不阻塞 UI。
+                    if (it.IsOtherDesktop && !it.IsMinimized) QueuePrefetch(it.Hwnd);
                     continue;
                 }
 
@@ -716,20 +718,33 @@ namespace AltTabTerminator
             using (var b = new SolidBrush(_pal.ThumbBack))
                 g.FillRectangle(b, cell);
 
+            // 静态快照统一按“位图自身比例”等比缩放并居中，再裁剪到缩略区内：无论位图尺寸/
+            // 比例如何，都完整落在缩略区、不越界、不被非等比拉伸（根治“只显示一部分/被放大”）。
+            bool drawn = false;
             Bitmap cap;
             if (_captures.TryGetValue(it.Hwnd, out cap) && cap != null)
             {
+                var clip = g.Save();
+                g.SetClip(cell, CombineMode.Intersect);
+                var oldInterp = g.InterpolationMode;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                // 静态快照与 DWM 实时缩略图都用同一套等比缩放（按窗口矩形算），
-                // 两者画面尺寸完全一致，回退/切换时不会忽大忽小。
-                g.DrawImage(cap, FitTarget(it, cell));
+                g.DrawImage(cap, FitInside(cap.Size, cell));
+                g.InterpolationMode = oldInterp;
+                g.Restore(clip);
+                drawn = true;
             }
-            else if (it.IsOtherDesktop)
+
+            if (!drawn && it.IsOtherDesktop)
             {
                 TextRenderer.DrawText(g, "位于其他虚拟桌面", _subFont, cell, _pal.SubTextColor,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                     | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+                drawn = true;
             }
+
+            // 最小化窗口系统不提供可用画面（抓不到有效快照），用放大的应用图标占位，避免一块纯黑。
+            if (!drawn && it.IsMinimized)
+                DrawIconPlaceholder(g, it, cell);
 
             using (var pen = new Pen(_pal.ThumbBorder))
                 g.DrawRectangle(pen, cell.X, cell.Y, cell.Width - 1, cell.Height - 1);
@@ -787,6 +802,23 @@ namespace AltTabTerminator
                 TextRenderer.DrawText(g, tag, _subFont, tagRect, _pal.MinimizedTag,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
             }
+        }
+
+        /// <summary>
+        /// 最小化窗口无可用画面时的占位：居中放大的应用图标，看起来像一张卡而不是一块黑。
+        /// </summary>
+        private void DrawIconPlaceholder(Graphics g, WindowInfo it, Rectangle cell)
+        {
+            var icon = GetIcon(it.Hwnd);
+            if (icon == null) return;
+            int side = Math.Min(S(96), (int)(Math.Min(cell.Width, cell.Height) * 0.40));
+            if (side < S(24)) side = S(24);
+            int x = cell.X + (cell.Width - side) / 2;
+            int y = cell.Y + (cell.Height - side) / 2;
+            var oldInterp = g.InterpolationMode;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(icon, new Rectangle(x, y, side, side));
+            g.InterpolationMode = oldInterp;
         }
 
         private void DrawBadge(Graphics g, Rectangle card, int i, bool sel)

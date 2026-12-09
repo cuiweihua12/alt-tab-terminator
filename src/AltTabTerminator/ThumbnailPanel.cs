@@ -261,8 +261,10 @@ namespace AltTabTerminator
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
 
-            // 后台预抓静态快照：供最小化 / 其他虚拟桌面窗口回退显示，避免弹出瞬间同步抓图阻塞 UI。
-            for (int i = 0; i < _items.Count; i++) QueuePrefetch(_items[i].Hwnd);
+            // 后台预抓静态快照：只有最小化 / 其他虚拟桌面窗口才需要静态图顶替
+            //（普通窗口走 DWM 实时画面，抓了也用不上、纯占内存）。限流并发，弹出不卡。
+            for (int i = 0; i < _items.Count; i++)
+                if (_items[i].IsMinimized || _items[i].IsOtherDesktop) QueuePrefetch(_items[i].Hwnd);
         }
 
         private static float GetScaleAtPoint(Point p)
@@ -310,7 +312,7 @@ namespace AltTabTerminator
         }
 
         /// <summary>
-        /// 后台预抓某窗口的静态快照（滚动冻结期间顶替实时缩略图）。限流并发、按句柄去重，
+        /// 后台预抓某窗口的静态快照（供最小化 / 其他虚拟桌面窗口回退显示）。限流并发、按句柄去重，
         /// 抓完回到 UI 线程缓存并只失效对应那张卡片；抓不到就跳过，绝不阻塞 UI。
         /// </summary>
         private void QueuePrefetch(IntPtr hwnd)
@@ -340,7 +342,8 @@ namespace AltTabTerminator
                     {
                         _prefetching.Remove(hwnd);
                         if (bmp == null) return;
-                        if (!IsHandleCreated || !Native.IsWindow(hwnd) || _captures.ContainsKey(hwnd))
+                        // 面板已隐藏（一次选择已结束）时，这批后台抓的图已无用途，直接丢弃不缓存。
+                        if (!IsHandleCreated || !Visible || !Native.IsWindow(hwnd) || _captures.ContainsKey(hwnd))
                         {
                             bmp.Dispose();
                             return;
@@ -375,6 +378,18 @@ namespace AltTabTerminator
         public void HidePanel()
         {
             if (Visible) Hide();
+            ReleaseCaptures();
+        }
+
+        /// <summary>
+        /// 面板隐藏、一次选择结束后立刻释放静态快照缓存：普通窗口本就靠 DWM 实时画面，
+        /// 只有最小化 / 其他虚拟桌面窗口会用到快照，用完即还，不长期驻留内存。
+        /// </summary>
+        public void ReleaseCaptures()
+        {
+            if (_captures.Count == 0) return;
+            foreach (var b in _captures.Values) if (b != null) b.Dispose();
+            _captures.Clear();
         }
 
         // ==================== 布局 ====================

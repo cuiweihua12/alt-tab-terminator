@@ -110,12 +110,12 @@ namespace AltTabTerminator
                 if (w <= 0 || h <= 0)
                     return null;
 
-                // 限制抓取尺寸，避免超大窗口占用过多内存
-                const int CapW = 1200;
-                const int CapH = 800;
-                if (w > CapW || h > CapH)
+                // 限制抓取尺寸，避免超大窗口占用过多内存（上限由调用方传入，缺省 1200x800）
+                if (maxW <= 0) maxW = 1200;
+                if (maxH <= 0) maxH = 800;
+                if (w > maxW || h > maxH)
                 {
-                    double s = Math.Min((double)CapW / w, (double)CapH / h);
+                    double s = Math.Min((double)maxW / w, (double)maxH / h);
                     w = Math.Max(1, (int)(w * s));
                     h = Math.Max(1, (int)(h * s));
                 }

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 面板协调器：枚举与排序窗口、按模式创建 / 复用面板、处理键盘与鼠标导航、

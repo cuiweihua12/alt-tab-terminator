@@ -1,7 +1,7 @@
 using System;
 using System.Drawing;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>一台显示器的信息（物理像素坐标 + 独立 DPI）。</summary>
     internal sealed class DisplayInfo

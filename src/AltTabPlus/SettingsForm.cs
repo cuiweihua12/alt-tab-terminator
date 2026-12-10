@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 单页设置弹窗（规范第六章）：宽 480，最大高度不超过工作区 80%，超出滚动；

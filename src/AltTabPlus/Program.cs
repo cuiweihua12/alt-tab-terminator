@@ -2,7 +2,7 @@ using System;
 using System.IO;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     internal static class Program
     {

@@ -1,6 +1,6 @@
 using System;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 模式切换快捷键（默认 Alt+`）。按规范 6.3 / 2.4，键位可自定义，

@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 枚举会被 Alt+Tab 显示的顶层窗口（按 Z 序，最近使用在前），跨全部显示器。

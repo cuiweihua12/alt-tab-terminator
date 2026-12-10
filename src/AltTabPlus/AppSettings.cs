@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     internal enum CardSizePreset { Compact = 0, Normal = 1, Roomy = 2 }
     internal enum PanelBackMode { Opaque = 0, Translucent = 1, Acrylic = 2 }

@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 一块显示器上的切换面板：按 16:9 网格排列卡片，缩略图用 DWM 实时缩略图、

@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 一个 message-only 隐藏窗口，用来接收键盘 / 鼠标钩子异步投递的事件。
@@ -46,7 +46,7 @@ namespace AltTabTerminator
 
             var cp = new CreateParams();
             cp.ClassName = "STATIC";
-            cp.Caption = "AltTabTerminatorMsgWnd";
+            cp.Caption = "AltTabPlusMsgWnd";
             cp.Parent = Native.HWND_MESSAGE;
             cp.Style = 0;
             cp.ExStyle = 0;

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 记录窗口的最近使用顺序（MRU）。刚切换过的窗口排在最前（规范 1.3）。

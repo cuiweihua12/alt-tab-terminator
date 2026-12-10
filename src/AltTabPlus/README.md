@@ -1,4 +1,4 @@
-# AltTabTerminator 实现说明
+# AltTabPlus 实现说明
 
 本目录是「多屏 Alt+Tab 切换器」的**可编译实现**，落地仓库根目录《多屏Alt-Tab切换器UI设计规范.md》（v1.2）中的全部功能。设计规范与效果图仍在仓库根目录，本目录只放代码。
 
@@ -65,7 +65,7 @@
 ## 构建
 
 ```bash
-cd src/AltTabTerminator
+cd src/AltTabPlus
 
 # ① 完整版（推荐）：自包含 + 单文件 + 压缩 + 内嵌原生库，目标机免装运行库
 #    x64 产物约 66 MB，输出在 bin/Release/net8.0-windows/win-x64/publish/
@@ -100,13 +100,13 @@ dotnet publish -c Release -r win-arm64 --self-contained true \
 
 > 完整版与精简版**功能完全一致**，差别只在是否自带运行时。不确定目标机是否装过 .NET 8 时，用完整版。
 
-也可以在 Visual Studio 2022 直接打开 `AltTabTerminator.csproj` 编译运行。
+也可以在 Visual Studio 2022 直接打开 `AltTabPlus.csproj` 编译运行。
 
 ---
 
 ## 运行
 
-1. 双击 `AltTabTerminator.exe`（或发布产物），托盘出现图标即已在后台待命。
+1. 双击 `AltTabPlus.exe`（或发布产物），托盘出现图标即已在后台待命。
 2. 把鼠标放到目标屏，按住 **Alt 再按 Tab**，弹出的面板只含这块屏的窗口。
 3. 松开 **Alt** 切换；`Shift+Alt+Tab` 反向；方向键在本屏内移动；鼠标悬停选中、点击直接切；滚轮滚动；`Esc` 取消。
 4. 面板右上角按钮或 `Alt+`` 在「光标屏聚焦 / 全屏全显」间切换。

@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 程序主体：装键盘 / 鼠标低级钩子接管 Alt+Tab 与滚轮、点击外部事件，

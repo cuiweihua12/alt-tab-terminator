@@ -1,9 +1,9 @@
 using System;
 using System.IO;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
-    /// <summary>极简日志：统一写到 %TEMP%\AltTabTerminator.log，
+    /// <summary>极简日志：统一写到 %TEMP%\AltTabPlus.log，
     /// 界面出问题时也能取证（钩子是否装上、设置页是否抛异常等）。</summary>
     internal static class AppLog
     {
@@ -13,7 +13,7 @@ namespace AltTabTerminator
         {
             try
             {
-                string path = Path.Combine(Path.GetTempPath(), "AltTabTerminator.log");
+                string path = Path.Combine(Path.GetTempPath(), "AltTabPlus.log");
                 lock (_gate)
                 {
                     using (var w = new StreamWriter(path, true))

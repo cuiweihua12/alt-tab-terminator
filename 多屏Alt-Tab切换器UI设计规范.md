@@ -254,4 +254,4 @@
 
 ---
 
-*本文档由 Alt-Tab Terminator 项目维护。*
+*本文档由 AltTabPlus 项目维护。*

@@ -5,16 +5,16 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <AssemblyName>AltTabTerminator</AssemblyName>
-    <RootNamespace>AltTabTerminator</RootNamespace>
-    <Product>AltTabTerminator</Product>
+    <AssemblyName>AltTabPlus</AssemblyName>
+    <RootNamespace>AltTabPlus</RootNamespace>
+    <Product>AltTabPlus</Product>
     <AssemblyTitle>同屏 Alt+Tab 缩略图切换器</AssemblyTitle>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 可执行文件图标：仓库根 assets/icons 下的多尺寸 ico（16/24/32/48/64/128/256） -->
-    <ApplicationIcon>$(MSBuildThisFileDirectory)../../assets/icons/alt-tab-terminator.ico</ApplicationIcon>
+    <ApplicationIcon>$(MSBuildThisFileDirectory)../../assets/icons/alt-tab-plus.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>

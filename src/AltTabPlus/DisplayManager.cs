@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>枚举所有显示器，按物理位置排序并命名（主屏 / 副屏 1…）。</summary>
     internal static class DisplayManager

@@ -3,9 +3,9 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
-    /// <summary>设置持久化到 %AppData%\AltTabTerminator\settings.json。</summary>
+    /// <summary>设置持久化到 %AppData%\AltTabPlus\settings.json。</summary>
     internal static class SettingsStore
     {
         private static string DirPath
@@ -14,7 +14,7 @@ namespace AltTabTerminator
             {
                 return Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "AltTabTerminator");
+                    "AltTabPlus");
             }
         }
 

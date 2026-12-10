@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 快捷键模型：每个动作 = 修饰键位掩码 + 主键虚拟键码。

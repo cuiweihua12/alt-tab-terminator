@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 程序主体：装低级键盘钩子接管 Alt+Tab，按鼠标所在显示器（或全部显示器）筛选窗口，
@@ -95,7 +95,7 @@ namespace AltTabTerminator
         {
             _hookThread = new System.Threading.Thread(HookThreadProc);
             _hookThread.IsBackground = true;
-            _hookThread.Name = "AltTabTerminator.Hook";
+            _hookThread.Name = "AltTabPlus.Hook";
             _hookThread.Start();
 
             // 等钩子装好（最多 3 秒），避免启动瞬间的按键先于钩子就绪而漏给系统

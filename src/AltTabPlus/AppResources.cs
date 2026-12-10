@@ -3,7 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 从嵌入资源 app.ico 加载应用图标，进程内单例共享（托盘 / 设置窗口共用）。
@@ -11,7 +11,7 @@ namespace AltTabTerminator
     /// </summary>
     internal static class AppResources
     {
-        private const string ResourceName = "AltTabTerminator.app.ico";
+        private const string ResourceName = "AltTabPlus.app.ico";
 
         private static Icon _icon;
         private static readonly object _gate = new object();

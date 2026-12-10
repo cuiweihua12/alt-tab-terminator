@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// message-only 隐藏窗口：接收键盘钩子异步投递的事件。
@@ -46,7 +46,7 @@ namespace AltTabTerminator
             // 不指定 ClassName：交给 WinForms 用自己的窗口类命名规则注册。
             // 原来手工传系统类名 "STATIC"，会与 WinForms 内部给控件（Label 等）
             // 使用的系统类名撞车；同进程窗口类名必须唯一，重复注册即抛 Win32 1410「类已存在」。
-            cp.Caption = "AltTabTerminatorMsgWnd";
+            cp.Caption = "AltTabPlusMsgWnd";
             cp.Parent = Native.HWND_MESSAGE;
             cp.Style = 0;
             cp.ExStyle = 0;

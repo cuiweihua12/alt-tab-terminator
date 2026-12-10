@@ -4,7 +4,7 @@ using System.IO;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>卡片尺寸档位。</summary>
     internal enum CardSizePreset
@@ -23,7 +23,7 @@ namespace AltTabTerminator
     }
 
     /// <summary>
-    /// 用户设置：纯文本 key=value 持久化到 %AppData%\AltTabTerminator\settings.ini。
+    /// 用户设置：纯文本 key=value 持久化到 %AppData%\AltTabPlus\settings.ini。
     /// 不依赖任何第三方库；文件损坏 / 缺字段时回退默认值，绝不抛异常给调用方。
     /// 枚举字段加载时统一夹取到合法范围，从根上杜绝“取值越界导致窗口构造失败”。
     /// </summary>
@@ -49,7 +49,7 @@ namespace AltTabTerminator
 
         private static string ConfigDir
         {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AltTabTerminator"); }
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AltTabPlus"); }
         }
 
         private static string ConfigPath
@@ -109,7 +109,7 @@ namespace AltTabTerminator
                 Directory.CreateDirectory(ConfigDir);
                 var lines = new[]
                 {
-                    "# AltTabTerminator 用户设置（可手动编辑，改动后在托盘菜单重新打开设置即可生效）",
+                    "# AltTabPlus 用户设置（可手动编辑，改动后在托盘菜单重新打开设置即可生效）",
                     "CardSize=" + (int)CardSize,
                     "ShowAllVirtualDesktops=" + (ShowAllVirtualDesktops ? "1" : "0"),
                     "ScopeAllMonitors=" + (ScopeAllMonitors ? "1" : "0"),
@@ -157,7 +157,7 @@ namespace AltTabTerminator
         }
 
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string RunValue = "AltTabTerminator";
+        private const string RunValue = "AltTabPlus";
 
         /// <summary>读取当前开机自启实际状态（以注册表为准）。</summary>
         public static bool IsStartupEnabled()

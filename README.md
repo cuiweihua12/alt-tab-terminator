@@ -120,6 +120,7 @@
 ```
 .
 ├── README.md                       # 项目说明与效果图预览
+├── LICENSE                         # MIT 开源许可证
 ├── 多屏Alt-Tab切换器UI设计规范.md   # UI 设计规范正文
 ├── assets/
 │   └── icons/                      # 应用图标资源
@@ -150,6 +151,12 @@
         ├── app.manifest / app.ico
         └── README.md
 ```
+
+## 开源许可
+
+本项目采用 **MIT License** 发布，版权归 **cuiweihua** 所有。任何人都可以免费使用、修改、分发本项目（包括用于商业用途），唯一要求是在软件的所有副本中保留版权声明与许可证原文。
+
+许可证全文见仓库根目录的 [LICENSE](LICENSE) 文件。
 
 ---
 

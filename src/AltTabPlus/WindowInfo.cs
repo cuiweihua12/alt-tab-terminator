@@ -4,7 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>一个可切换的窗口条目。</summary>
     internal sealed class WindowInfo

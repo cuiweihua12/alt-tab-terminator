@@ -3,7 +3,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>所有 Win32 / DWM 互操作集中在这里。</summary>
     internal static class Native

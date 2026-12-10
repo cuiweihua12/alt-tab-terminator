@@ -3,12 +3,12 @@ using System.IO;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     internal static class Program
     {
         internal static readonly string LogPath =
-            Path.Combine(Path.GetTempPath(), "AltTabTerminator.log");
+            Path.Combine(Path.GetTempPath(), "AltTabPlus.log");
 
         /// <summary>单实例互斥体：两个实例会互相抢 Alt+Tab 接管，也可能互相占用同名窗口类。</summary>
         private static Mutex _singleInstance;
@@ -21,7 +21,7 @@ namespace AltTabTerminator
             bool createdNew = false;
             try
             {
-                _singleInstance = new Mutex(true, @"Local\AltTabTerminator.SingleInstance", out createdNew);
+                _singleInstance = new Mutex(true, @"Local\AltTabPlus.SingleInstance", out createdNew);
             }
             catch { createdNew = true; }
 

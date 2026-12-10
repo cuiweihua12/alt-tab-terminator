@@ -1,4 +1,4 @@
-# AltTabTerminator 实现说明
+# AltTabPlus 实现说明
 
 本目录是「多屏 Alt+Tab 切换器」的**可编译实现**（当前稳定版，分支 `code/winforms-v2-stable`）。面板默认只列出鼠标所在屏幕的窗口，也可扩大为所有屏幕；界面为实色底 + 双缓冲自绘。
 
@@ -26,7 +26,7 @@
 | `ThumbnailPanel.cs` | 缩略图面板：固定三档卡片、16:9 网格、缩略图池化、选中态绘制、悬停与点击、滚轮滚动 |
 | `SettingsForm.cs` | 单页设置窗口（外观 / 切换范围 / 快捷键 / 常规 四段） |
 | `HotkeySpec.cs` | 快捷键模型：修饰键位掩码 + 主键虚拟键码，默认值与显示文本 |
-| `AppSettings.cs` | 设置的读写与持久化（`%AppData%\AltTabTerminator\settings.ini`）与开机自启注册 |
+| `AppSettings.cs` | 设置的读写与持久化（`%AppData%\AltTabPlus\settings.ini`）与开机自启注册 |
 | `AppResources.cs` | 从嵌入资源加载应用 / 托盘图标 |
 | `Native.cs` | 全部 P/Invoke 与常量封装（含虚拟桌面判断、DWM 缩略图、提权与激活） |
 | `app.manifest` | 应用清单（asInvoker、长路径、Win10/11 兼容声明） |
@@ -72,14 +72,14 @@
 - **设置页**：外观（卡片大小 / 配色主题 / 序号角标 / 应用名副标题）、切换范围（默认全部屏 / 显示其他虚拟桌面）、快捷键（四个动作的按键录制）、常规（开机自启）四段，含「确定 / 应用 / 取消」，左下角另有「恢复默认」按钮，经确认后一键恢复全部默认值并立即生效。
 - **托盘菜单**：设置… / 使用说明 / 以管理员身份重启（或提示已是管理员）/ 退出；双击托盘图标打开设置。
 - **开机自启**：写入 HKCU 的 Run 项，无需管理员权限。
-- **日志**：未捕获异常与诊断信息写入 `%TEMP%\AltTabTerminator.log`。
+- **日志**：未捕获异常与诊断信息写入 `%TEMP%\AltTabPlus.log`。
 
 ---
 
 ## 构建
 
 ```bash
-cd src/AltTabTerminator
+cd src/AltTabPlus
 
 # ① 完整版（推荐）：自包含 + 单文件 + 压缩 + 内嵌原生库，目标机免装运行库
 #    x64 产物约 66 MB，输出在 bin/Release/net8.0-windows/win-x64/publish/
@@ -112,13 +112,13 @@ dotnet publish -c Release -r win-arm64 --self-contained true \
 
 > 完整版与精简版**功能完全一致**，差别只在是否自带运行时。不确定目标机是否装过 .NET 8 时，用完整版。
 
-也可以在 Visual Studio 2022 直接打开 `AltTabTerminator.csproj` 编译运行。
+也可以在 Visual Studio 2022 直接打开 `AltTabPlus.csproj` 编译运行。
 
 ---
 
 ## 运行
 
-1. 双击 `AltTabTerminator.exe`（或发布产物），托盘出现图标即已在后台待命。
+1. 双击 `AltTabPlus.exe`（或发布产物），托盘出现图标即已在后台待命。
 2. 把鼠标放到目标屏，按住 **Alt 再按 Tab**，弹出的面板默认只含这块屏的窗口。
 3. 松开 **Alt** 切换；`Shift+Alt+Tab` 反向；鼠标悬停选中、点击直接切；滚轮翻页；`Esc` 取消。
 4. 面板打开时还可：`Alt+1~9` 直选、`Alt+方向键 / PageUp / PageDown` 移动选择、`Alt+` ` 切换「当前屏 / 全部屏」、`Alt+V` 切换是否包含其他虚拟桌面窗口。

@@ -1,7 +1,7 @@
 using System;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     internal static class Program
     {

@@ -1,4 +1,4 @@
-# Alt-Tab Terminator · 多屏 Alt+Tab 切换工具
+# AltTabPlus · 多屏 Alt+Tab 切换工具
 
 > 一款面向 Windows 10 / 11 的多显示器 Alt+Tab 切换工具。核心为「光标屏聚焦模式」与「全屏全显模式」双模式可切换布局，兼顾多屏用户的视线专注与跨屏调度需求。
 
@@ -89,8 +89,8 @@
 
 | 文件 | 说明 |
 |------|------|
-| `assets/icons/alt-tab-terminator.ico` | 主图标，内含 16 / 24 / 32 / 48 / 64 / 128 / 256 共 7 档尺寸 |
-| `assets/icons/alt-tab-terminator-1024.png` | 1024×1024 圆角透明底 PNG 源图 |
+| `assets/icons/alt-tab-plus.ico` | 主图标，内含 16 / 24 / 32 / 48 / 64 / 128 / 256 共 7 档尺寸 |
+| `assets/icons/alt-tab-plus-1024.png` | 1024×1024 圆角透明底 PNG 源图 |
 | `assets/icons/png/icon-{16,24,32,48,64,128,256,512}.png` | 各尺寸 PNG，供 XAML / WPF / HTML 直接取用 |
 
 ### 方案 B：网格分区（备选）
@@ -129,8 +129,8 @@
 ├── 多屏Alt-Tab切换器UI设计规范.md   # UI 设计规范正文
 ├── assets/
 │   └── icons/                      # 应用图标资源
-│       ├── alt-tab-terminator.ico        # 主图标（7 档多尺寸）
-│       ├── alt-tab-terminator-1024.png   # 圆角透明底源图
+│       ├── alt-tab-plus.ico        # 主图标（7 档多尺寸）
+│       ├── alt-tab-plus-1024.png   # 圆角透明底源图
 │       ├── 图标方案A_双窗口叠层.jpg       # 方案 A 底图
 │       ├── 图标方案B_网格分区.jpg         # 方案 B 底图
 │       ├── 托盘图标_单色线性.jpg          # 托盘图标底图
@@ -150,4 +150,4 @@
 
 ---
 
-*本文档由 Alt-Tab Terminator 项目维护。*
+*本文档由 AltTabPlus 项目维护。*

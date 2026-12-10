@@ -4,7 +4,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
-namespace AltTabTerminator
+namespace AltTabPlus
 {
     /// <summary>
     /// 程序主体：装低级键盘钩子接管 Alt+Tab，按鼠标所在显示器筛选窗口，
@@ -59,7 +59,7 @@ namespace AltTabTerminator
             if (_hook == IntPtr.Zero)
             {
                 MessageBox.Show("键盘钩子安装失败，程序无法工作。\n请尝试以管理员身份运行。",
-                    "AltTabTerminator", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    "AltTabPlus", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -67,7 +67,7 @@ namespace AltTabTerminator
         {
             _tray = new NotifyIcon();
             _tray.Icon = SystemIcons.Application;
-            _tray.Text = "AltTabTerminator - 同屏 Alt+Tab 切换器";
+            _tray.Text = "AltTabPlus - 同屏 Alt+Tab 切换器";
             _tray.Visible = true;
 
             var menu = new ContextMenuStrip();
@@ -115,7 +115,7 @@ namespace AltTabTerminator
         private void ShowAbout()
         {
             MessageBox.Show(
-                "AltTabTerminator\n\n" +
+                "AltTabPlus\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "弹出的缩略图列表只包含这块屏上的窗口。\n\n" +
                 "· Shift+Alt+Tab：反向选择\n" +
@@ -124,7 +124,7 @@ namespace AltTabTerminator
                 "· 滚轮：窗口较多时上下滚动\n" +
                 "· Esc：取消\n" +
                 "· 松开 Alt：切到选中窗口",
-                "AltTabTerminator", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "AltTabPlus", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private void ExitApp()

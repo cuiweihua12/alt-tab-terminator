@@ -5,9 +5,9 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <AssemblyName>AltTabTerminator</AssemblyName>
-    <RootNamespace>AltTabTerminator</RootNamespace>
-    <Product>AltTabTerminator</Product>
+    <AssemblyName>AltTabPlus</AssemblyName>
+    <RootNamespace>AltTabPlus</RootNamespace>
+    <Product>AltTabPlus</Product>
     <AssemblyTitle>同屏 Alt+Tab 缩略图切换器</AssemblyTitle>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>

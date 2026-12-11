@@ -15,7 +15,7 @@
 - **快捷直选**：`Alt+数字 1~9` 直选，方向键 / 翻页键移动，`Esc` 取消。
 - **一键关窗**：卡片右上角 × 或 `Alt+W` 关闭选中窗口（向该窗口发 WM_CLOSE）。
 - **快捷键可改**：切换 / 关闭 / 显示范围 / 虚拟桌面范围四组快捷键均可在设置里自定义，默认值见下表。
-- **托盘常驻 + 单页设置**：托盘右键进设置，含开机自启。
+- **托盘常驻 + 单页设置**：托盘右键进设置，含开机自启（以计划任务实现，开机自动获得管理员权限）。
 
 ---
 
@@ -134,7 +134,7 @@
 ├── docs/
 │   ├── 开发踩坑记录.md              # 关键坑与对策
 │   ├── 规范与实现对照审查_v1.2.md    # 规范 / 代码对照审查
-│   ├── 程序落盘位置与清理说明.md     # 文件 / 注册表位置与清理方法
+│   ├── 程序落盘位置与清理说明.md     # 文件 / 计划任务 / 注册表位置与清理方法
 │   ├── 待办与后续计划.md            # 暂缓未做的设想与后续计划
 │   └── images/                     # 界面效果图
 │       ├── 01_光标屏聚焦模式_亮色.jpg
@@ -147,6 +147,7 @@
         ├── Program.cs / SwitcherContext.cs / MsgWindow.cs
         ├── WindowEnumerator.cs / WindowInfo.cs
         ├── ThumbnailPanel.cs / SettingsForm.cs / AppSettings.cs
+        ├── StartupTask.cs / HotkeySpec.cs
         ├── AppResources.cs / Native.cs
         ├── app.manifest / app.ico
         └── README.md

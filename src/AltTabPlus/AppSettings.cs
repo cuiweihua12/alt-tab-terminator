@@ -156,44 +156,10 @@ namespace AltTabPlus
             return true;   // 取不到时默认深色（切换器经典外观）
         }
 
-        private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        private const string RunValue = "AltTabPlus";
-
-        /// <summary>读取当前开机自启实际状态（以注册表为准）。</summary>
-        public static bool IsStartupEnabled()
-        {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                {
-                    return key != null && key.GetValue(RunValue) != null;
-                }
-            }
-            catch { return false; }
-        }
-
-        /// <summary>设置/取消开机自启（HKCU，无需管理员权限）。</summary>
-        public static void SetStartup(bool enable)
-        {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(RunKey, true))
-                {
-                    if (key == null) return;
-                    if (enable)
-                    {
-                        string exe = Application.ExecutablePath;
-                        key.SetValue(RunValue, "\"" + exe + "\"");
-                    }
-                    else
-                    {
-                        if (key.GetValue(RunValue) != null)
-                            key.DeleteValue(RunValue, false);
-                    }
-                }
-            }
-            catch { }
-        }
+        // 开机自启已改用「任务计划程序」方式实现（见 StartupTask）：注册一个“登录时触发 +
+        // 使用最高权限运行”的任务，开机即由系统以管理员令牌静默启动，无需再手动提权。
+        // 原先写 HKCU\...\Run 的方式已废弃——它只能以标准权限启动进程，切不动高完整性窗口。
+        // RunAtStartup 字段仍记录用户意图，实际是否生效以 StartupTask.IsInstalled() 为准。
 
         private static int GetInt(Dictionary<string, string> m, string k, int def)
         {

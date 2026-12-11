@@ -14,8 +14,24 @@ namespace AltTabPlus
         private static Mutex _singleInstance;
 
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
+            // 内部命令（供提权子进程调用）必须放在最前处理：它需要独立于主实例运行，
+            // 若先创建单实例互斥体，会被正在运行的主实例挡在门外，表现为自启任务永远注册不上。
+            if (args != null && args.Length > 0)
+            {
+                if (string.Equals(args[0], StartupTask.InstallSwitch, StringComparison.OrdinalIgnoreCase))
+                {
+                    Environment.ExitCode = StartupTask.RunInstallCommand();
+                    return;
+                }
+                if (string.Equals(args[0], StartupTask.RemoveSwitch, StringComparison.OrdinalIgnoreCase))
+                {
+                    Environment.ExitCode = StartupTask.RunRemoveCommand();
+                    return;
+                }
+            }
+
             // 单实例保护放在最前：第二个实例若继续创建窗口，会与第一个实例争抢同一个
             // 窗口类名（窗口类名在同一会话内唯一），注册时抛 1410「类已存在」。
             bool createdNew = false;

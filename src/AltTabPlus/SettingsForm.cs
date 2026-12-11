@@ -152,7 +152,7 @@ namespace AltTabPlus
             {
                 Text = "开机时自动启动",
                 Left = 14, Top = 26, Width = grpGeneral.Width - 28,
-                Checked = AppSettings.IsStartupEnabled()
+                Checked = StartupTask.IsInstalled()
             };
             grpGeneral.Controls.Add(_startup);
             Controls.Add(grpGeneral);
@@ -466,7 +466,24 @@ namespace AltTabPlus
                 _settings.VdKey = _hkVdKey;
 
                 _settings.Save();
-                AppSettings.SetStartup(_startup.Checked);
+
+                // 开机自启：由计划任务实现（登录时以最高权限静默启动）。
+                // 注册 / 删除任务需要管理员权限——未提权时会弹一次 UAC，
+                // 由提权子进程完成；用户取消则回滚复选框显示，其余设置保持已保存。
+                bool wantStartup = _startup.Checked;
+                if (wantStartup != StartupTask.IsInstalled())
+                {
+                    string err;
+                    if (!StartupTask.TryApply(wantStartup, out err))
+                    {
+                        MessageBox.Show(this,
+                            "设置「开机时自动启动」失败：" + err + "\n\n"
+                            + "该功能通过计划任务实现，需以管理员身份注册，"
+                            + "以便开机后自动获得管理员权限（切换任务管理器等窗口无需再手动提权）。",
+                            "开机自启", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        _startup.Checked = StartupTask.IsInstalled();
+                    }
+                }
 
                 if (_onApplied != null)
                 {

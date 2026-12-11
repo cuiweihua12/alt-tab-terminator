@@ -59,6 +59,7 @@ namespace AltTabPlus
         private const int WarmValidMs = 2500;
 
         private System.Windows.Forms.Timer _retryTimer;
+        private System.Windows.Forms.Timer _migrationTimer;
         private IntPtr _retryTarget = IntPtr.Zero;
         private int _retryStage;
         private bool _retryElevated;
@@ -79,6 +80,65 @@ namespace AltTabPlus
             _panel.Configure(_cfg, _scopeAll);
 
             StartHookThread();
+
+            // 旧版把开机自启写在 HKCU\...\Run（只能以标准权限启动），升级后统一改为计划任务：
+            // 先清掉旧键，避免「注册表 + 计划任务」双份启动——先启动的普通权限实例会占住
+            // 单实例互斥体，把随后由计划任务拉起的提权实例挡在门外。
+            try { StartupTask.RemoveLegacyRunKey(); } catch { }
+
+            // 延迟一小会儿再检查自启迁移：等托盘图标出现、消息循环转起来后再弹询问框，
+            // 避免启动瞬间弹窗让用户以为程序卡住。
+            _migrationTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            _migrationTimer.Tick += (s, e) =>
+            {
+                _migrationTimer.Stop();
+                _migrationTimer.Dispose();
+                _migrationTimer = null;
+                CheckStartupMigration();
+            };
+            _migrationTimer.Start();
+        }
+
+        /// <summary>
+        /// 旧版开机自启用注册表实现，只能以标准权限启动，重启后仍需手动提权。
+        /// 升级到计划任务后会清掉注册表项，这里主动询问用户是否立即改为管理员权限自启。
+        /// </summary>
+        private void CheckStartupMigration()
+        {
+            try
+            {
+                if (!_cfg.RunAtStartup) return;        // 本来就没开自启，不打扰
+                if (StartupTask.IsInstalled()) return; // 已经是计划任务方式
+
+                var dr = MessageBox.Show(
+                    "检测到「开机时自动启动」还在用旧方式（普通权限启动），\n"
+                    + "这样重启后仍需手动「以管理员身份运行」才能切换任务管理器等窗口。\n\n"
+                    + "是否现在改为「以管理员权限自动启动」？\n"
+                    + "（会弹出一次系统授权提示，之后开机即自动提权，不再需要确认）",
+                    "开机自启", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+
+                if (dr == DialogResult.Yes)
+                {
+                    string err;
+                    if (StartupTask.TryApply(true, out err))
+                    {
+                        _cfg.RunAtStartup = true;
+                        _cfg.Save();
+                    }
+                    else
+                    {
+                        MessageBox.Show("配置失败：" + err, "开机自启",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+                else
+                {
+                    // 用户不打算用管理员自启：清掉标记，避免每次启动都来问一遍
+                    _cfg.RunAtStartup = false;
+                    _cfg.Save();
+                }
+            }
+            catch { }
         }
 
         // ==================== 键盘钩子线程 ====================
@@ -193,7 +253,7 @@ namespace AltTabPlus
         private void ShowAbout()
         {
             MessageBox.Show(
-                "同屏 Alt+Tab 切换器 v21\n\n" +
+                "同屏 Alt+Tab 切换器 v24\n\n" +
                 "把鼠标放到哪块屏，按住 Alt 再按 Tab，\n" +
                 "缩略图列表默认只包含这块屏上的窗口。\n\n" +
                 "· Tab / Shift+Alt+Tab：前 / 后选择\n" +
@@ -206,7 +266,9 @@ namespace AltTabPlus
                 "· 方向键 / PageUp、PageDown：移动选择并滚动\n" +
                 "· 滚轮：窗口较多时滚动\n" +
                 "· Esc：取消；松开 Alt：切到选中窗口\n\n" +
-                "以上快捷键均可在托盘菜单「设置 - 快捷键」中自定义。",
+                "以上快捷键均可在托盘菜单「设置 - 快捷键」中自定义。\n\n" +
+                "设置页的「开机时自动启动」由计划任务实现：\n" +
+                "开机后自动以管理员权限运行，切换任务管理器等窗口无需再手动提权。",
                 "同屏 Alt+Tab 切换器", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
@@ -217,6 +279,12 @@ namespace AltTabPlus
                 _retryTimer.Stop();
                 _retryTimer.Dispose();
                 _retryTimer = null;
+            }
+            if (_migrationTimer != null)
+            {
+                _migrationTimer.Stop();
+                _migrationTimer.Dispose();
+                _migrationTimer = null;
             }
             // 通知钩子线程退出消息循环（由该线程自行卸载钩子），并等它收尾
             if (_hookThreadId != 0)
